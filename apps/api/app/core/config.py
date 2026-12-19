@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     cors_origins: Annotated[list[str], BeforeValidator(_parse_cors_origins)] = [
         "http://localhost:3000"
     ]
+    trusted_proxies: list[str] = []
 
     model_config = SettingsConfigDict(env_prefix="", case_sensitive=False)
 

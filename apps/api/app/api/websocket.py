@@ -264,6 +264,17 @@ async def websocket_session(websocket: WebSocket, session_id: str) -> None:
             pass
         return
 
+    # Session must be active
+    if session.status != "active":
+        await websocket.send_json(
+            {"type": "error", "code": "session_not_found", "message": "Session not found"}
+        )
+        try:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        return
+
     await hub.connect(session_id, websocket)
     try:
         await send_snapshot(session)

@@ -1,6 +1,7 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from starlette.responses import JSONResponse
 
 from app.api.auth import router as auth_router
 from app.api.invites import router as invites_router
@@ -8,6 +9,7 @@ from app.api.sessions import router as sessions_router
 from app.api.websocket import router as websocket_router
 from app.core.config import settings
 from app.core.logging import RequestIdMiddleware, setup_logging
+from app.core.rate_limit import auth_rate_limiter, client_ip_from_request
 
 setup_logging()
 
@@ -38,6 +40,21 @@ def create_app() -> FastAPI:
     @app.get("/ready", response_model=HealthResponse)
     async def ready() -> HealthResponse:
         return HealthResponse(status="ready")
+
+    # Auth rate limiting: per client IP, honoring trusted proxies via
+    # X-Forwarded-For. Protects /auth/anonymous from brute-force abuse.
+    @app.middleware("http")
+    async def auth_rate_limit_middleware(request: Request, call_next):
+        if request.method == "POST" and request.url.path == "/auth/anonymous":
+            client_ip = client_ip_from_request(
+                dict(request.headers), settings.trusted_proxies
+            )
+            if not auth_rate_limiter.is_allowed(f"auth:{client_ip}"):
+                return JSONResponse(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    content={"detail": "Too many authentication attempts. Try again later."},
+                )
+        return await call_next(request)
 
     return app
 

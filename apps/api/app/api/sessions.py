@@ -86,6 +86,7 @@ async def revoke_session(
     db: AsyncSession = Depends(get_db),
 ) -> SessionResponse:
     session.status = "revoked"
+    await crud.audit(db, session.host_id, "session.revoke", {"session_id": str(session.id)})
     await db.commit()
     return session_to_response(session)
 
@@ -96,5 +97,6 @@ async def end_session(
     db: AsyncSession = Depends(get_db),
 ) -> SessionResponse:
     session.status = "ended"
+    await crud.audit(db, session.host_id, "session.end", {"session_id": str(session.id)})
     await db.commit()
     return session_to_response(session)
