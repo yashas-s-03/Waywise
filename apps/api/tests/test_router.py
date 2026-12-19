@@ -15,6 +15,7 @@ from app.routing.geo import (
     haversine_m,
     merge_geometries,
 )
+from app.routing.graph import RoadGraph
 from app.routing.router import RouteResult, route
 from tests.routing_helpers import (
     build_networkx_graph,
@@ -27,16 +28,62 @@ from tests.routing_helpers import (
 )
 
 
+def _assert_result_consistent(
+    graph: RoadGraph,
+    start_node_id: int,
+    end_node_id: int,
+    result: RouteResult,
+) -> None:
+    """Check path connectivity, direction, and summed cost/distance."""
+    current = start_node_id
+    total_length = 0.0
+    total_time = 0.0
+    for edge_id in result.edge_ids:
+        edge_idx = graph.edge_index(edge_id)
+        u_id, v_id = graph.edge_endpoints(edge_idx)
+        assert u_id == current, f"edge {edge_id} starts at {u_id}, expected {current}"
+        outgoing_indices = {
+            int(idx) for idx in graph.outgoing_edges(graph.node_index(current))
+        }
+        assert edge_idx in outgoing_indices, (
+            f"edge {edge_id} is not outgoing from node {current}"
+        )
+        assert graph.edge_target(edge_idx) == graph.node_index(v_id)
+        way_id, id_u, id_v, key = edge_id.split(":")
+        assert int(id_u) == u_id and int(id_v) == v_id
+        assert way_id and int(key) >= 0
+        total_length += float(graph.edge_length_m[edge_idx])
+        total_time += float(graph.edge_travel_time_s[edge_idx])
+        current = v_id
+    assert current == end_node_id, f"route ended at {current}, expected {end_node_id}"
+    assert result.distance_m == pytest.approx(total_length, rel=1e-12, abs=1e-12)
+    assert result.duration_s == pytest.approx(total_time, rel=1e-12, abs=1e-12)
+
+
+GRID_PROPERTY_CASES = (
+    (0, 5, 5, 25),
+    (1, 8, 8, 25),
+    (2, 12, 12, 25),
+    (3, 16, 16, 25),
+    (4, 20, 20, 25),
+    (5, 25, 25, 25),
+    (6, 30, 30, 35),
+    (7, 30, 30, 35),
+    (8, 30, 18, 25),
+    (9, 18, 30, 25),
+)
+
+
 def test_astar_matches_networkx_on_random_grids() -> None:
-    """Property test: our travel time equals networkx shortest-path cost."""
+    """Property test: at least 200 random cases on grids up to 30x30."""
     checked = 0
     unreachable = 0
-    for seed in range(8):
-        graph = build_random_grid(seed, rows=4, cols=4)
+    for seed, rows, cols, case_count in GRID_PROPERTY_CASES:
+        graph = build_random_grid(seed, rows=rows, cols=cols)
         base_nx = build_networkx_graph(graph)
         rng = random.Random(seed + 10_000)
         node_ids = [int(node_id) for node_id in graph.node_ids]
-        for _ in range(12):
+        for _ in range(case_count):
             u_id = rng.choice(node_ids)
             v_id = rng.choice(node_ids)
             blocked_ids: list[str] = []
@@ -58,8 +105,10 @@ def test_astar_matches_networkx_on_random_grids() -> None:
             origin = graph.node_coords(graph.node_index(u_id))
             destination = graph.node_coords(graph.node_index(v_id))
             # Exact node coordinates must snap back to that node.
-            assert graph.snap(*origin).node_id == u_id
-            assert graph.snap(*destination).node_id == v_id
+            origin_snap = graph.snap(*origin)
+            destination_snap = graph.snap(*destination)
+            assert origin_snap.node_id == u_id
+            assert destination_snap.node_id == v_id
 
             if nx.has_path(nx_graph, u_id, v_id):
                 expected = nx.shortest_path_length(
@@ -74,13 +123,7 @@ def test_astar_matches_networkx_on_random_grids() -> None:
                 assert result.duration_s == pytest.approx(
                     expected, rel=1e-9, abs=1e-9
                 )
-                assert result.distance_m == pytest.approx(
-                    sum(
-                        float(graph.edge_length_m[graph.edge_index(edge_id)])
-                        for edge_id in result.edge_ids
-                    ),
-                    rel=1e-12,
-                )
+                _assert_result_consistent(graph, u_id, v_id, result)
                 assert set(result.edge_ids).isdisjoint(
                     {graph.edge_id(idx) for idx in blocked_set}
                 )
@@ -94,7 +137,7 @@ def test_astar_matches_networkx_on_random_grids() -> None:
                         blocked_edge_ids=blocked_ids,
                     )
                 unreachable += 1
-    assert checked > 50
+    assert checked >= 200
     assert unreachable > 0
 
 
