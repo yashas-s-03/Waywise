@@ -1,7 +1,7 @@
 """Generate the deterministic checked-in routing fixture graph.
 
 Run from ``apps/api``:
-    .venv/bin/python scripts/make_fixture_graph.py
+    .venv/bin/python -m scripts.make_fixture_graph
 
 The fixture is an 8x8 street grid (~111 m per block) with:
 - two-way streets (both directed edges),
@@ -17,12 +17,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-# Allow running as ``python scripts/make_fixture_graph.py`` without installing.
-API_ROOT = Path(__file__).resolve().parents[1]
-if str(API_ROOT) not in sys.path:
-    sys.path.insert(0, str(API_ROOT))
+from app.routing.builder import GraphBuilder
 
-from app.routing.builder import GraphBuilder  # noqa: E402
+API_ROOT = Path(__file__).resolve().parents[1]
 
 ROWS = 8
 COLS = 8
