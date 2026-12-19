@@ -16,6 +16,7 @@ import logging
 import time
 import uuid
 from collections import defaultdict
+from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -141,6 +142,19 @@ HEARTBEAT_TIMEOUT_SECONDS = 60
 MAX_MESSAGE_BYTES = 64 * 1024
 
 
+async def _run_guarded(name: str, awaitable: Awaitable[None]) -> None:
+    """Run a background WebSocket task and log unexpected failures.
+
+    This is the single broad catch in this module: authentication and
+    heartbeat tasks must never take down the connection loop with an
+    unhandled exception, but the failure still needs to be visible in logs.
+    """
+    try:
+        await awaitable
+    except Exception:  # noqa: BLE001  # top-level task safety net; logged below
+        logger.exception("%s task failed", name)
+
+
 # ── WebSocket endpoint ────────────────────────────────────────────────────
 
 @router.websocket("/ws/sessions/{session_id}")
@@ -194,14 +208,11 @@ async def websocket_session(websocket: WebSocket, session_id: str) -> None:
                 user_id=user_id,
                 authenticated=True,
             )
-            auth_event.set()
         except TimeoutError:
             await websocket.send_json(
                 {"type": "error", "code": "auth_timeout", "message": "Authentication timeout"}
             )
-            auth_event.set()
-        except Exception:
-            logger.exception("Auth error")
+        finally:
             auth_event.set()
 
     async def send_snapshot(session: DbSession) -> None:
@@ -215,28 +226,25 @@ async def websocket_session(websocket: WebSocket, session_id: str) -> None:
         await websocket.send_json(msg.model_dump())
 
     async def heartbeat() -> None:
-        try:
-            while client is not None and client.authenticated:
-                await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
-                if client is None or not client.authenticated:
-                    break
-                now = time.time()
-                if now - client.last_ping > HEARTBEAT_TIMEOUT_SECONDS:
-                    logger.warning("Heartbeat timeout for session %s", session_id)
-                    try:
-                        await websocket.close(code=status.WS_1001_GOING_AWAY)
-                    except (WebSocketDisconnect, RuntimeError):
-                        pass
-                    break
+        while client is not None and client.authenticated:
+            await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
+            if client is None or not client.authenticated:
+                break
+            now = time.time()
+            if now - client.last_ping > HEARTBEAT_TIMEOUT_SECONDS:
+                logger.warning("Heartbeat timeout for session %s", session_id)
                 try:
-                    await websocket.send_json({"type": "ping"})
+                    await websocket.close(code=status.WS_1001_GOING_AWAY)
                 except (WebSocketDisconnect, RuntimeError):
-                    break
-        except Exception:
-            logger.exception("Heartbeat error")
+                    pass
+                break
+            try:
+                await websocket.send_json({"type": "ping"})
+            except (WebSocketDisconnect, RuntimeError):
+                break
 
-    auth_task = asyncio.create_task(wait_for_auth())
-    heartbeat_task = asyncio.create_task(heartbeat())
+    auth_task = asyncio.create_task(_run_guarded("auth", wait_for_auth()))
+    heartbeat_task = asyncio.create_task(_run_guarded("heartbeat", heartbeat()))
 
     await auth_event.wait()
     auth_task.cancel()
