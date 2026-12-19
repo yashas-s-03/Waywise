@@ -50,6 +50,25 @@ def test_forwarded_for_is_honored_from_trusted_proxy_chain() -> None:
     assert resolved == "1.2.3.4"
 
 
+def test_forwarded_for_uses_rightmost_untrusted_hop() -> None:
+    """Spoofed left entries cannot hide the real client appended by the proxy."""
+    resolved = client_ip_from_request(
+        "10.0.0.1",
+        {"x-forwarded-for": "198.51.100.99, 203.0.113.7, 10.0.0.2"},
+        ["10.0.0.1", "10.0.0.2"],
+    )
+    assert resolved == "203.0.113.7"
+
+
+def test_forwarded_for_ignores_leftmost_spoof_when_peer_is_proxy() -> None:
+    resolved = client_ip_from_request(
+        "10.0.0.1",
+        {"x-forwarded-for": "198.51.100.99, 203.0.113.8"},
+        ["10.0.0.1"],
+    )
+    assert resolved == "203.0.113.8"
+
+
 def test_client_ip_falls_back_to_unknown() -> None:
     assert client_ip_from_request(None, {}, []) == "unknown"
 
