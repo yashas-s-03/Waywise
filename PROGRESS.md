@@ -2,116 +2,172 @@
 
 ## Current phase
 
-Phase 1 (FastAPI backend and session security) — complete (close-out verified).
+Phase 2 (road graph and router) — in progress. Stages 2a (graph and snapping)
+and 2b (router) are complete and verified. Stages 2c (route API) and 2d
+(benchmarks and docs) are next. Phase 3 has not been started.
 
 ## Completed phases
 
-Phase 0 (Scaffold and triage) — complete.
-Phase 1 (FastAPI backend and session security) — complete.
+Phase 0 (scaffold and triage) — complete.
+Phase 1 (FastAPI backend and session security) — complete and accepted by the
+user. Phase 2 started only after acceptance.
 
-## Current implementation status
+## Housekeeping (before Phase 2)
 
-Phase 0:
-- Monorepo created; legacy app moved to `legacy/vite-app` via `git mv`
-- `apps/web` (Next.js scaffold) and `apps/api` (FastAPI scaffold) scaffolded
-- `docker-compose.yml`, CI skeleton, ADRs, `.env.example`s, `PROGRESS.md` and `HUMAN_TODO.md` created
-- `apps/api/Dockerfile` added
+- `app/api/websocket.py`: the per-file BLE001 ignore was removed. Ruff now
+  selects `BLE`, and the single broad catch is the top-level `_run_guarded`
+  task wrapper with an inline `# noqa: BLE001` and reason (log and keep the
+  connection loop alive). Auth/heartbeat tasks route through that one helper.
+- Project virtualenv created at `apps/api/.venv` (Python 3.14.10); tests use
+  `.venv/bin/pytest`. The `addopts = "-p no:asyncio"` workaround was removed;
+  `pytest-asyncio` is not a project dependency and is not installed in the
+  venv.
+- Venv install surfaced a real missing runtime dependency:
+  `sqlalchemy[asyncio]` (greenlet is required by SQLAlchemy asyncio on Python
+  3.14). The dependency is now declared.
+- X-Forwarded-For resolution uses the right-most hop not belonging to a
+  trusted proxy (left-most spoofed entries ignored). Tests
+  `test_forwarded_for_uses_rightmost_untrusted_hop` and
+  `test_forwarded_for_ignores_leftmost_spoof_when_peer_is_proxy` cover it, and
+  a mutation (scanning hops left-to-right) made both fail before restore.
+- Docker: Dockerfile now copies `pyproject.toml` and `app/` before
+  `pip install ".[dev]"`; compose builds `apps/api` with context `./apps/api`;
+  `.dockerignore` excludes venv/caches. `podman build apps/api` succeeded
+  against `python:3.14-slim` (image Python 3.14.11, numpy 2.5.5, greenlet
+  3.5.6, asyncpg 0.32.0) and `app.main` imports with env vars set.
+- Shapely 2.2.0 installs cleanly on Python 3.14 in the venv (dry-run) and in
+  the built `python:3.14-slim` image. It is not used at runtime.
+- OSMnx is declared only in the optional `graph` extra and is not installed
+  or imported by the API. `numpy` is a runtime dependency; `networkx` is a
+  dev/test-only dependency.
 
-Phase 1 (close-out verified):
-- UUID primary keys restored in models and migrations (0001, 0002)
-- PostgreSQL used for tests (localhost:5433, `waywise_test` database)
-- Alembic `upgrade head` test runs against a throwaway database, then terminates connections and drops it; shared test DB is never migrated
-- Fixed invite/session binding vulnerabilities (claim_invite validates session_id, guest_id NULL check, claimed_by binding)
-- Added `claimed_by` column to Invite model + migration 0002
-- Added `require_role` factory dependency aligned with ADR 0003 (closure over role, never client-controlled)
-- Rate limiting: `/auth/anonymous` 20/min per client IP, invite creation 5/min/host, join attempts 10/min/user
-- Trusted-proxy client IP resolution: `X-Forwarded-For` honored only when the TCP peer is in `TRUSTED_PROXIES`; `X-Real-IP` ignored
-- Implemented WebSocket endpoint `/ws/sessions/{session_id}` with snapshot-on-connect, versioned messages, heartbeats, ConnectionHub, 64 KiB frame limit, and session-status/membership/guest-position authorization
-- Fixed UUID types for PostgreSQL compatibility
-- Fixed name shadowing bug in sessions.py (route handler vs CRUD function)
-- Fixed CORS allow_origins (configurable, no wildcard default); list env vars accept CSV or JSON
-- All endpoints have Pydantic response_model (no `-> dict`)
-- JWT secret validation: refuses empty/default/<32-byte secrets at import time; default secret removed from config
-- Invite tokens: 256-bit entropy (`secrets.token_hex(32)`), SHA-256 hash-only storage
-- Invalid invite UUIDs return 404 instead of potentially raising 500
-- audit_events rows written for create/join/revoke/end (commit moved after audit call)
-- `/invites/{token}/public` endpoint returns only safe preview data (no location/route data)
-- Test suite rewritten as plain sync `TestClient` tests split across six files (no async test framework, no dependency overrides, no engine patching)
-- `ENV=test` selects `NullPool` for the app engine; conftest sets env before importing app and truncates all tables/resets rate limiters before each test
-- Authorization matrix tests plus endpoint-coverage tests (fail if registered route or matrix drifts)
+## Phase 2a — Graph and snapping (complete)
 
-## Files changed
+- `app/routing/graph.py`: compact prebuilt `.npz` format version 1 loaded with
+  `allow_pickle=False`; nodes `(id, lat, lon)` and directed edges with derived
+  `edge_id = "{way}:{u}:{v}:{key}"`, `length_m`, `travel_time_s`, speed, and
+  oriented geometry. Parallel edges differ by `key`; one-way streets have no
+  reverse edge. Validation normalizes corrupt files to `GraphFormatError`.
+- Own uniform-grid spatial index (~200 m cells) over edge segments; each edge
+  is indexed only for its own consecutive geometry points.
+- `reverse_edge_ids(edge_id)` returns the opposite directed edge of the same
+  road segment (same way id/key) or `()` for one-way edges; unknown ids raise
+  `UnknownEdgeError`.
+- `snap(lat, lon, max_distance_m=150)` finds the nearest edge, then its
+  nearest node; typed `SnapError` codes `outside_bbox`, `off_road`, and
+  `invalid_coordinate`. Snapping error is documented as up to about one block.
+- Speed table and `maxspeed` parsing in `app/routing/speeds.py`; documented in
+  `LIMITATIONS.md`.
+- Checked-in fixture `apps/api/tests/fixtures/fixture_graph.npz` generated by
+  `python -m scripts.make_fixture_graph`: 65 nodes, 227 directed edges,
+  5,446 bytes; includes one-way street, dead-end branch, parallel edge pair,
+  curved geometry, and grid alternative paths.
+- `tests/routing_helpers.py` provides a deterministic random-grid generator
+  (one-way edges, parallel edges, curved geometry, varying speeds) for property
+  tests.
+- `tests/test_graph.py` (9 tests): fixture features, geometry/length/travel
+  time, reverse edge ids, snapping edge-before-node, brute-force snap distance
+  comparison, off-road/outside-bbox errors, speed parsing/table, corrupt/future
+  graph rejection.
+- Turn restrictions are explicitly documented as a limitation in
+  `LIMITATIONS.md`.
 
-Phase 0:
-- `legacy/vite-app/*` (moved from repo root via `git mv`)
-- `apps/web/*` (new scaffold: Next.js, TS strict, Tailwind, Vitest, ESLint flat config)
-- `apps/api/*` (new scaffold: FastAPI, SQLAlchemy 2 async, Alembic, PyJWT, pydantic-settings)
-- root: `.gitignore`, `.env.example`, `docker-compose.yml`, `README.md`, `PROGRESS.md`, `HUMAN_TODO.md`, `.python-version`
-- `.github/workflows/ci.yml`
-- `docs/adr/*` (0001, 0002, 0003)
-- `apps/api/Dockerfile`
+## Phase 2b — Router (complete)
 
-Phase 1:
-- `apps/api/app/db/models.py` (UUID primary keys, claimed_by on Invite)
-- `apps/api/app/db/crud.py` (claim_invite with session binding, audit JSON serialization, UUID types)
-- `apps/api/app/db/engine.py` (NullPool when `ENV=test`)
-- `apps/api/app/core/deps.py` (require_role factory, membership/host dependencies)
-- `apps/api/app/core/security.py` (JWT secret validation at import time)
-- `apps/api/app/core/config.py` (CSV/JSON list env parsing, secure defaults, trusted_proxies)
-- `apps/api/app/core/rate_limit.py` (in-memory sliding-window rate limiter, client IP resolution)
-- `apps/api/app/api/auth.py` (response_model, removed unused import)
-- `apps/api/app/api/sessions.py` (response_model, require_role("host"), UUID conversion, audit before commit, join rate limit)
-- `apps/api/app/api/invites.py` (response_model, rate limiting, public endpoint, UUID conversion)
-- `apps/api/app/api/websocket.py` (WebSocket endpoint, 64 KiB limit, SessionLocal, authorization)
-- `apps/api/app/main.py` (response_model, websocket router, auth rate-limit middleware)
-- `apps/api/migrations/env.py` (sync engine for Alembic compatibility)
-- `apps/api/migrations/versions/0002_add_claimed_by_to_invites.py` (UUID claimed_by column)
-- `apps/api/pyproject.toml` (dev deps incl. pytest-timeout, pytest config, ruff config)
-- `apps/api/tests/conftest.py` (sync fixtures, env setup, truncation, limiter reset)
-- `apps/api/tests/helpers.py` (user/session/invite seeding helpers)
-- `apps/api/tests/test_auth.py` (14 tests)
-- `apps/api/tests/test_sessions.py` (11 tests)
-- `apps/api/tests/test_invites.py` (7 tests)
-- `apps/api/tests/test_ratelimit.py` (8 tests)
-- `apps/api/tests/test_ws.py` (15 tests)
-- `apps/api/tests/test_migrations.py` (3 tests)
-- `.github/workflows/ci.yml` (Postgres port mapping and timeout command)
-- `.env.example`, `apps/api/.env.example` (ENV, TRUSTED_PROXIES)
-- `README.md` (Python 3.14, test command)
+- `app/routing/router.py`: A* with `heapq`; admissible heuristic is haversine
+  distance to goal divided by the graph's maximum edge speed (m/s). Typed
+  failures: `NoRouteError`, `SnapError`, `UnknownEdgeError`.
+- `route(origin, destination, via_points, blocked_edge_ids)` returns
+  `RouteResult(polyline, edge_ids, distance_m, duration_s)`.
+  Polyline is precision-6 encoded (own encoder/decoder) over the merged
+  oriented edge geometries; vias are snapped and visited in order. Blocked
+  ids are expanded through `reverse_edge_ids`, so blocking a road blocks both
+  directed edges of a two-way segment. Unknown blocked ids raise; no straight
+  line fallback.
+- `tests/test_router.py` (12 tests): random-grid A* vs networkx property test,
+  heuristic admissibility for all reachable node pairs, blocked-edge and
+  blocked-corridor tests, reverse-direction blocking, one-way streets,
+  polyline/geometry concatenation and encode/decode round-trips, via order,
+  same-node empty route, unreachable/blocked-in cases, typed errors.
+- Measured on the fixture (1000 random OD route calls, Python 3.14.10 venv):
+  graph load 1.75 ms; route latency mean 0.32 ms, p50 0.31 ms, p95 0.45 ms,
+  max 0.78 ms.
+- `pytest -q --timeout=30 tests/test_router.py::test_astar_matches_networkx_on_random_grids -v`
+  passes (property test compares our duration with networkx shortest-path
+  weight over 8 random grids, random blocked-edge sets, both reachable and
+  unreachable pairs).
 
-## Verification (2026-12-19)
+## Verification (after 2b)
 
-Environment: Linux, Python 3.14.10, PostgreSQL 18.6 on port 5433 (`waywise_test` role/database; migration test uses the `postgres` admin connection to create/drop a throwaway database).
+Environment: Linux, Python 3.14.10 in `apps/api/.venv`; tests require the
+local PostgreSQL 18.6 test database on port 5433 (`waywise_test`); migration
+test creates and drops a throwaway database through the postgres admin DSN.
+No test performs network access.
 
-- `pytest -q --timeout=30` (run from `apps/api`): 58 passed, repeated 3 consecutive times with pytest-randomly ordering. The only warnings are third-party deprecation notices from installed `anyio`/Starlette plugins.
+- `pytest -q --timeout=30`: 81 passed, 1 warning (Starlette `httpx`
+  TestClient deprecation). Includes Phase 1 auth/session/invite/rate-limit/WS/
+  migration tests plus 9 graph and 12 router tests.
 - `ruff check .`: All checks passed.
-- `mypy app`: Success: no issues found in 17 source files.
-- Mutation checks (each protection temporarily removed, target test observed failing, code restored):
-  - WebSocket active-session check removed -> `test_ws_rejects_revoked_guest` and `test_ws_rejects_ended_session` failed (got snapshot instead of `session_not_found` error).
-  - `require_role` host/guest enforcement removed -> `test_role_query_param_tampering_does_not_bypass` failed (guest got 200 on `/sessions/{id}/revoke?role=host`, expected 403).
-  - `revoke_invite` host check removed -> `test_revoke_invite_requires_host_and_revokes` failed (outsider got 200, expected 403).
-  - Auth rate-limit check removed -> `test_auth_rate_limit_per_client_ip` failed (expected 429).
-  - Invite rate-limit check removed -> `test_invite_rate_limit` failed (got 200, expected 429).
-  - Join rate-limit check removed -> `test_join_rate_limit` failed (got 400, expected 429).
-  All protections restored; full suite green afterward.
+- `mypy app`: Success: no issues found in 24 source files.
 
-## Security and test notes
+### Mutation proofs (2026-12-19)
 
-- Test `client` fixture uses `with TestClient(app) as client`; all tests are plain sync functions.
-- `tests/conftest.py` sets `ENV=test`, `JWT_SECRET`, and `TRUSTED_PROXIES=testclient` before importing app modules, and refuses to run if the database name does not end in `_test`.
-- Every test truncates `audit_events, invites, sessions, users` and resets all three rate limiter instances.
-- `/openapi.json` is asserted to contain no parameter named `role` (`test_openapi_has_no_parameter_named_role`).
-- `require_role` is used for: `POST /sessions/{session_id}/revoke` (host), `POST /sessions/{session_id}/end` (host), `POST /sessions/{session_id}/invites` (host).
-- No `noqa` comments, no skip/xfail markers in project code; two ruff per-file-ignores: `app/api/websocket.py` BLE001 (intentional broad exception handling in auth/heartbeat safety path) and `tests/*` S101 (assert is the test mechanism).
+Each protection was temporarily removed, the targeted test shown failing,
+then the file restored from git and the test shown passing again.
+
+| Mutation | Test(s) observed failing | Failure evidence |
+|---|---|---|
+| Remove A* blocked-edge filter | `test_blocked_edges_are_never_used`, `test_blocked_corridor_returns_no_route`, `test_astar_matches_networkx_on_random_grids` | blocked route returned same blocked edges; two `DID NOT RAISE NoRouteError` |
+| Remove reverse-edge expansion for blocked ids | `test_blocking_road_blocks_reverse_direction` | `DID NOT RAISE NoRouteError` |
+| Make fixture one-way street bidirectional (regenerate fixture) | `test_one_way_street_respected`, `test_fixture_graph_contains_required_features`, `test_reverse_edge_ids_for_two_way_one_way_and_unknown` | reverse edge present; backward route length 1 not > 1 |
+| Remove snap outside-bbox check | `test_snap_off_road_and_outside_bbox_errors` | code `off_road` instead of `outside_bbox` |
+| Remove snap max-distance check | `test_snap_off_road_and_outside_bbox_errors` | `DID NOT RAISE SnapError` |
+| X-Forwarded-For scan left-to-right instead of right-to-left | `test_forwarded_for_uses_rightmost_untrusted_hop`, `test_forwarded_for_ignores_leftmost_spoof_when_peer_is_proxy` | returned left-most spoofed `198.51.100.99` |
+
+Phase 1 mutation proofs (WebSocket active-session check, `require_role`
+enforcement, `revoke_invite` host check, auth/invite/join rate limits) remain
+valid and are preserved in the Phase 1 test suite; all still pass.
+
+## Files changed in Phase 2 (so far)
+
+- `apps/api/app/routing/__init__.py`, `errors.py`, `geo.py`, `graph.py`,
+  `builder.py`, `speeds.py`, `router.py`
+- `apps/api/scripts/__init__.py`, `scripts/make_fixture_graph.py`
+- `apps/api/tests/fixtures/fixture_graph.npz`
+- `apps/api/tests/routing_helpers.py`, `tests/test_graph.py`,
+  `tests/test_router.py`
+- `apps/api/pyproject.toml` (numpy runtime; networkx dev; optional graph
+  extra; sqlalchemy[asyncio]; BLE selected; conftest E402 ignore; BLE001
+  per-file ignore removed; pytest `-p no:asyncio` removed)
+- `apps/api/app/api/websocket.py`, `app/core/rate_limit.py` (unchanged logic;
+  new XFF tests), `tests/test_ratelimit.py`
+- `apps/api/Dockerfile`, `apps/api/.dockerignore`, `docker-compose.yml`
+- `.env.example`, `apps/api/.env.example`, `README.md` (earlier housekeeping)
+- `LIMITATIONS.md` (new), `PROGRESS.md`
+
+## Ignore / marker counts (current)
+
+- `noqa` occurrences: 1 — inline `# noqa: BLE001` on the single top-level
+  WebSocket task guard (`app/api/websocket.py`), with reason comment.
+- pytest `skip` / `skipif` / `xfail`: 0.
+- Ruff per-file ignores: 2 — `tests/conftest.py: E402` (env vars must be set
+  before app imports) and `tests/*: S101` (pytest relies on `assert`).
+  Global ruff rule selected beyond defaults: `BLE`.
 
 ## Known limitations / unverified
 
-- Docker CLI is unavailable in this environment; `docker compose config`/`up` remains unverified (CI workflow YAML changes also not executed in GitHub Actions here).
-- Python 3.12 is unavailable; Python 3.14.10 is used everywhere (`.python-version`, Dockerfiles, CI, ruff, mypy), deviating from the earlier 3.12 recommendation.
-- Rate limiters are in-memory and single-process: counters reset on restart and are not shared between workers.
-- `apps/web` is a scaffold; product UI features arrive in later phases.
-- No `apps/api/.env` file exists (only `.env.example`); local runs need env vars or a copied `.env`.
+- Docker CLI is absent; `podman build` verified the API image build, but
+  `docker compose config/up` and GitHub-hosted CI execution are unverified.
+- Python 3.14.10 local / 3.14.11 in the rebuilt container image (3.12 not
+  available locally), as documented in `LIMITATIONS.md`.
+- Real OSM extract build and benchmark scripts are pending stage 2d (network
+  needed); OSMnx is confined to the optional `graph` extra.
+- Rate limiters and WebSocket hub are in-memory single-process.
+- `apps/web` remains a scaffold.
 
 ## Next actions
 
-Phase 1 complete. Phase 2 (road graph and custom A* routing engine) has not been started; awaiting explicit confirmation.
+Stage 2c: authenticated host-only route preview endpoint with validation,
+rate limit, lifespan-loaded graph, thread-pool execution with timeout and
+concurrency semaphore, and tests. Then stage 2d benchmarks/docs. Do not start
+Phase 3 without explicit confirmation.
