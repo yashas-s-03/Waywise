@@ -1,231 +1,117 @@
-"""Pytest configuration and fixtures for API tests.
+"""Shared fixtures for the sync API test suite.
 
-Uses a real PostgreSQL database (localhost:5433, database `waywise_test`)
-for fast, isolated tests. Overrides the FastAPI ``get_db`` dependency to use
-the test database.
+Environment variables are set *before* importing any app module, so
+pydantic-settings and the database engine are built for tests from the
+start. ``ENV=test`` makes the engine use NullPool, which is required because
+Starlette's TestClient runs the ASGI app in a portal event loop: no asyncpg
+connection may be cached in a different loop.
 
-The async engine is created *inside* each async fixture (within the running
-event loop), never at module import time. This avoids asyncpg "another
-operation is in progress" errors that arise when an engine created in one
-event loop is used from another.
+Every test is a plain sync function using ``with TestClient(app) as client``.
+All fixtures are synchronous; no async test plugin or dependency overrides
+are used.
 """
 
 import os
 
-# Set required environment variables before importing app modules,
-# so pydantic-settings picks them up instead of insecure defaults.
-os.environ["DATABASE_URL"] = "postgresql+asyncpg://waywise_test:waywise_test@localhost:5433/waywise_test"
-os.environ[
-    "JWT_SECRET"
-] = "waywise-test-secret-key-that-is-exactly-thirty-two-bytes!!"
-os.environ["JWT_EXPIRE_MINUTES"] = "30"
-os.environ["INVITE_EXPIRE_MINUTES"] = "1440"
-
-import anyio
-import pytest
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import (
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
+# Must happen before the first ``app.*`` import.
+os.environ["ENV"] = "test"
+os.environ.setdefault(
+    "DATABASE_URL",
+    "postgresql+asyncpg://waywise_test:waywise_test@localhost:5433/waywise_test",
 )
+# Tests truncate every table; refuse to run against a non-test database.
+_database_name = os.environ["DATABASE_URL"].rsplit("/", 1)[-1]
+if not _database_name.endswith("_test"):
+    raise RuntimeError(
+        f"Refusing to run tests against non-test database {_database_name!r}"
+    )
+os.environ["JWT_SECRET"] = (
+    "waywise-test-secret-key-that-is-exactly-thirty-two-bytes!!"
+)
+# TestClient's TCP peer is "testclient"; trusting it lets rate-limit tests
+# exercise the X-Forwarded-For path without weakening production defaults.
+os.environ["TRUSTED_PROXIES"] = "testclient"
+
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+from psycopg.rows import dict_row
+from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 
-from app.core.deps import get_db
+from app.core.rate_limit import (
+    auth_rate_limiter,
+    invite_rate_limiter,
+    join_rate_limiter,
+)
 from app.db.models import Base
 from app.main import app
-from app.core.rate_limit import auth_rate_limiter, invite_rate_limiter, join_rate_limiter
+from tests.helpers import make_user
 
 TEST_DATABASE_URL = os.environ["DATABASE_URL"]
+# psycopg (sync) wants a plain postgresql:// DSN.
+PSYCOPG_DSN = TEST_DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://")
+# SQLAlchemy's sync engine needs the psycopg dialect.
+SQLALCHEMY_SYNC_URL = TEST_DATABASE_URL.replace("+asyncpg", "+psycopg")
+
+TABLES = ("audit_events", "invites", "sessions", "users")
 
 
-async def _init_test_db(engine):
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
-
-async def _drop_test_db(engine):
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-    await engine.dispose()
+def reset_rate_limiters() -> None:
+    auth_rate_limiter.reset()
+    invite_rate_limiter.reset()
+    join_rate_limiter.reset()
 
 
 @pytest.fixture(scope="session", autouse=True)
-async def setup_test_db():
-    """Create all tables before tests, drop after."""
-    engine = create_async_engine(TEST_DATABASE_URL, echo=False, poolclass=NullPool)
-    await _init_test_db(engine)
+def _schema():
+    """Create the schema once for the whole session."""
+    engine = create_engine(SQLALCHEMY_SYNC_URL, poolclass=NullPool)
+    Base.metadata.drop_all(engine)
+    Base.metadata.create_all(engine)
+    engine.dispose()
     yield
-    await _drop_test_db(engine)
+
+
+@pytest.fixture
+def pg():
+    """Sync psycopg connection for seeding and assertions."""
+    conn = psycopg.connect(PSYCOPG_DSN, autocommit=True, row_factory=dict_row)
+    yield conn
+    conn.close()
 
 
 @pytest.fixture(autouse=True)
-def reset_rate_limiters():
-    """Reset all in-memory rate-limit counters before each test so tests
-    are independent of call order."""
-    auth_rate_limiter.reset()
-    invite_rate_limiter.reset()
-    join_rate_limiter.reset()
+def _clean_state(pg):
+    """Truncate every table and reset every rate limiter before each test."""
+    reset_rate_limiters()
+    pg.execute(f"TRUNCATE TABLE {', '.join(TABLES)} RESTART IDENTITY CASCADE")
     yield
-    auth_rate_limiter.reset()
-    invite_rate_limiter.reset()
-    join_rate_limiter.reset()
+    reset_rate_limiters()
 
 
 @pytest.fixture
-async def engine():
-    """Per-test async engine, created within the running event loop."""
-    eng = create_async_engine(TEST_DATABASE_URL, echo=False, poolclass=NullPool)
-    yield eng
-    await eng.dispose()
+def client():
+    """Plain sync TestClient; the portal loop lives for the whole test."""
+    with TestClient(app) as test_client:
+        yield test_client
 
 
 @pytest.fixture
-async def db_session(engine) -> AsyncSession:
-    """Provide a test database session bound to the per-test engine."""
-    async with async_sessionmaker(engine, expire_on_commit=False)() as session:
-        yield session
+def host(pg):
+    return make_user(pg)
 
 
 @pytest.fixture
-async def client(engine) -> AsyncClient:
-    """Provide an HTTPX async test client bound to the per-test engine."""
-
-    async def _get_db() -> AsyncSession:
-        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
-            yield session
-
-    app.dependency_overrides[get_db] = _get_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
-        yield ac
-    app.dependency_overrides.clear()
+def guest(pg):
+    return make_user(pg)
 
 
 @pytest.fixture
-async def anon_user(client: AsyncClient) -> dict:
-    resp = await client.post("/auth/anonymous")
-    assert resp.status_code == 200, resp.text
-    data = resp.json()
-    return {"token": data["token"], "user_id": data["user_id"], "headers": {"Authorization": f"Bearer {data['token']}"}}
+def outsider(pg):
+    return make_user(pg)
 
 
 @pytest.fixture
-async def host_client(client: AsyncClient) -> dict:
-    resp = await client.post("/auth/anonymous")
-    assert resp.status_code == 200, resp.text
-    data = resp.json()
-    return {"token": data["token"], "user_id": data["user_id"], "headers": {"Authorization": f"Bearer {data['token']}"}}
-
-
-@pytest.fixture
-async def guest_client(client: AsyncClient) -> dict:
-    resp = await client.post("/auth/anonymous")
-    assert resp.status_code == 200, resp.text
-    data = resp.json()
-    return {"token": data["token"], "user_id": data["user_id"], "headers": {"Authorization": f"Bearer {data['token']}"}}
-
-
-@pytest.fixture
-async def outsider_client(client: AsyncClient) -> dict:
-    resp = await client.post("/auth/anonymous")
-    assert resp.status_code == 200, resp.text
-    data = resp.json()
-    return {"token": data["token"], "user_id": data["user_id"], "headers": {"Authorization": f"Bearer {data['token']}"}}
-
-
-@pytest.fixture
-async def created_session(client: AsyncClient, host_client: dict) -> dict:
-    resp = await client.post("/sessions", headers=host_client["headers"])
-    assert resp.status_code == 200, resp.text
-    return resp.json()
-
-
-@pytest.fixture
-async def end_session_fixture(client: AsyncClient, host_client: dict) -> dict:
-    """Create a separate session for testing the 'end' endpoint."""
-    resp = await client.post("/sessions", headers=host_client["headers"])
-    assert resp.status_code == 200, resp.text
-    return resp.json()
-
-
-@pytest.fixture
-async def guest_joined_session(
-    client: AsyncClient, host_client: dict, created_session: dict
-) -> dict:
-    resp = await client.post("/auth/anonymous")
-    assert resp.status_code == 200, resp.text
-    guest_data = resp.json()
-    guest_headers = {"Authorization": f"Bearer {guest_data['token']}"}
-
-    session_id = created_session["id"]
-    resp = await client.post(
-        f"/sessions/{session_id}/invites",
-        headers=host_client["headers"],
-    )
-    assert resp.status_code == 200, resp.text
-    invite_token = resp.json()["token"]
-
-    resp = await client.post(
-        f"/sessions/{session_id}/join",
-        json={"invite_token": invite_token},
-        headers=guest_headers,
-    )
-    assert resp.status_code == 200, resp.text
-
-    return {
-        "token": guest_data["token"],
-        "user_id": guest_data["user_id"],
-        "headers": guest_headers,
-        "session_id": session_id,
-    }
-
-
-@pytest.fixture
-async def revoked_session(
-    client: AsyncClient, host_client: dict, guest_client: dict
-) -> dict:
-    resp = await client.post("/sessions", headers=host_client["headers"])
-    assert resp.status_code == 200, resp.text
-    session_data = resp.json()
-    session_id = session_data["id"]
-
-    resp = await client.post(
-        f"/sessions/{session_id}/invites",
-        headers=host_client["headers"],
-    )
-    assert resp.status_code == 200, resp.text
-    invite_token = resp.json()["token"]
-
-    resp = await client.post(
-        f"/sessions/{session_id}/join",
-        json={"invite_token": invite_token},
-        headers=guest_client["headers"],
-    )
-    assert resp.status_code == 200, resp.text
-
-    resp = await client.post(
-        f"/sessions/{session_id}/revoke",
-        headers=host_client["headers"],
-    )
-    assert resp.status_code == 200, resp.text
-
-    return {
-        "token": guest_client["token"],
-        "user_id": guest_client["user_id"],
-        "headers": guest_client["headers"],
-        "session_id": session_id,
-    }
-
-
-@pytest.fixture
-async def invite_for_session(
-    client: AsyncClient, host_client: dict, created_session: dict
-) -> dict:
-    session_id = created_session["id"]
-    resp = await client.post(
-        f"/sessions/{session_id}/invites",
-        headers=host_client["headers"],
-    )
-    assert resp.status_code == 200, resp.text
-    return resp.json()
+def revoked_guest(pg):
+    return make_user(pg)
