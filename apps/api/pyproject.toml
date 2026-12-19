@@ -36,6 +36,8 @@ include = ["app*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 timeout = 30
+# The suite is entirely synchronous; block the asyncio pytest plugin if present.
+addopts = "-p no:asyncio"
 
 [tool.ruff]
 line-length = 100
