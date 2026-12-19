@@ -36,3 +36,9 @@ class GraphFormatError(RoutingError):
     """The prebuilt graph file is missing, corrupt, or an unknown version."""
 
     code = "graph_format_error"
+
+
+class RouteTimeoutError(RoutingError):
+    """The route search exceeded its deadline or expansion budget."""
+
+    code = "route_timeout"

@@ -95,6 +95,18 @@ class RoadGraph:
 
         self._validate()
 
+        # Hot-loop lookup structures: convert once at load so A* never indexes
+        # NumPy arrays element by element (or creates NumPy scalars per pop).
+        self._node_lat_py: tuple[float, ...] = tuple(self.node_lat.tolist())
+        self._node_lon_py: tuple[float, ...] = tuple(self.node_lon.tolist())
+        self._edge_target_py: tuple[int, ...] = tuple(self.edge_v_idx.tolist())
+        self._edge_travel_time_py: tuple[float, ...] = tuple(
+            self.edge_travel_time_s.tolist()
+        )
+        self._edge_length_py: tuple[float, ...] = tuple(
+            self.edge_length_m.tolist()
+        )
+
         self._node_lookup: dict[int, int] = {
             int(nid): idx for idx, nid in enumerate(self.node_ids)
         }
@@ -110,12 +122,19 @@ class RoadGraph:
         if len(self._edge_lookup) != self.num_edges:
             raise GraphFormatError("Duplicate edge id detected")
 
-        # CSR-style adjacency: outgoing edge indices grouped by origin node.
+        # CSR-style adjacency converted once to Python tuples for the hot loop:
+        # outer tuple indexed by node index, inner tuple of outgoing edge
+        # indices in stable order.
         order = np.argsort(self.edge_u_idx, kind="stable")
-        self._adj_edges = order.astype(np.int32)
+        ordered_edges = tuple(order.tolist())
         counts = np.bincount(self.edge_u_idx, minlength=self.num_nodes)
-        self._adj_offsets = np.zeros(self.num_nodes + 1, dtype=np.int64)
-        np.cumsum(counts, out=self._adj_offsets[1:])
+        offsets = np.zeros(self.num_nodes + 1, dtype=np.int64)
+        np.cumsum(counts, out=offsets[1:])
+        offset_values = tuple(offsets.tolist())
+        self._outgoing: tuple[tuple[int, ...], ...] = tuple(
+            ordered_edges[offset_values[node] : offset_values[node + 1]]
+            for node in range(self.num_nodes)
+        )
 
         self._build_grid_index()
 
@@ -211,7 +230,7 @@ class RoadGraph:
         return idx
 
     def node_coords(self, node_index: int) -> tuple[float, float]:
-        return float(self.node_lat[node_index]), float(self.node_lon[node_index])
+        return self._node_lat_py[node_index], self._node_lon_py[node_index]
 
     def edge_endpoints(self, edge_index: int) -> tuple[int, int]:
         """Return ``(u_node_id, v_node_id)`` for an edge."""
@@ -234,13 +253,17 @@ class RoadGraph:
         end = int(self.geom_offsets[edge_index + 1])
         return self.geom_lat[start:end], self.geom_lon[start:end]
 
-    def outgoing_edges(self, node_index: int) -> np.ndarray:
-        start = int(self._adj_offsets[node_index])
-        end = int(self._adj_offsets[node_index + 1])
-        return self._adj_edges[start:end]
+    def outgoing_edges(self, node_index: int) -> tuple[int, ...]:
+        return self._outgoing[node_index]
 
     def edge_target(self, edge_index: int) -> int:
-        return int(self.edge_v_idx[edge_index])
+        return self._edge_target_py[edge_index]
+
+    def edge_travel_time(self, edge_index: int) -> float:
+        return self._edge_travel_time_py[edge_index]
+
+    def edge_length(self, edge_index: int) -> float:
+        return self._edge_length_py[edge_index]
 
     def heuristic_seconds(self, from_node: int, to_node: int) -> float:
         """Admissible A* lower bound: great-circle distance / max speed."""

@@ -8,7 +8,12 @@ import networkx as nx
 import pytest
 
 from app.routing.builder import GraphBuilder
-from app.routing.errors import NoRouteError, SnapError, UnknownEdgeError
+from app.routing.errors import (
+    NoRouteError,
+    RouteTimeoutError,
+    SnapError,
+    UnknownEdgeError,
+)
 from app.routing.geo import (
     decode_polyline,
     encode_polyline,
@@ -139,6 +144,26 @@ def test_astar_matches_networkx_on_random_grids() -> None:
                 unreachable += 1
     assert checked >= 200
     assert unreachable > 0
+
+
+def test_route_deadline_and_expansion_budget_on_large_graph() -> None:
+    """Cooperative limits abort a large 90k-node grid with a typed error."""
+    graph = build_random_grid(99, rows=300, cols=300)
+    assert graph.num_nodes == 90_000
+    origin = graph.node_coords(graph.node_index(1))
+    destination = graph.node_coords(graph.node_index(90_000))
+
+    with pytest.raises(RouteTimeoutError) as deadline_exc:
+        route(graph, origin, destination, deadline_s=1e-9)
+    assert deadline_exc.value.code == "route_timeout"
+
+    with pytest.raises(RouteTimeoutError):
+        route(graph, origin, destination, max_expansions=5)
+
+    with pytest.raises(ValueError):
+        route(graph, origin, destination, deadline_s=-0.1)
+    with pytest.raises(ValueError):
+        route(graph, origin, destination, max_expansions=-1)
 
 
 def test_heuristic_is_admissible() -> None:

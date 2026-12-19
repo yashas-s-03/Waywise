@@ -14,12 +14,16 @@ the router raises :class:`NoRouteError`; it never substitutes a straight line.
 from __future__ import annotations
 
 import heapq
+import math
+import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from app.routing.errors import NoRouteError
+from app.routing.errors import NoRouteError, RouteTimeoutError
 from app.routing.geo import encode_polyline, merge_geometries
 from app.routing.graph import RoadGraph
+
+_DEADLINE_CHECK_INTERVAL_POPS = 1024
 
 
 @dataclass(frozen=True)
@@ -30,12 +34,41 @@ class RouteResult:
     duration_s: float
 
 
+@dataclass
+class _SearchBudget:
+    deadline_at: float | None
+    max_expansions: int | None
+    pops: int = 0
+    pops_since_time_check: int = 0
+
+    def on_pop(self) -> None:
+        self.pops += 1
+        if self.max_expansions is not None and self.pops > self.max_expansions:
+            raise RouteTimeoutError(
+                f"Route search exceeded max_expansions={self.max_expansions}"
+            )
+        if self.deadline_at is not None:
+            self.pops_since_time_check += 1
+            # Check once on the first pop so an already-expired deadline never
+            # starts searching, then cooperatively every ~1024 pops.
+            if self.pops_since_time_check == 1:
+                self.pops_since_time_check = 0
+                if time.monotonic() >= self.deadline_at:
+                    raise RouteTimeoutError("Route search exceeded deadline")
+            elif self.pops_since_time_check >= _DEADLINE_CHECK_INTERVAL_POPS:
+                self.pops_since_time_check = 0
+                if time.monotonic() >= self.deadline_at:
+                    raise RouteTimeoutError("Route search exceeded deadline")
+
+
 def route(
     graph: RoadGraph,
     origin: tuple[float, float],
     destination: tuple[float, float],
     via_points: Sequence[tuple[float, float]] = (),
     blocked_edge_ids: Iterable[str] = (),
+    deadline_s: float | None = None,
+    max_expansions: int | None = None,
 ) -> RouteResult:
     """Route from ``origin`` through ``via_points`` in order to ``destination``.
 
@@ -43,7 +76,24 @@ def route(
     snapped with :meth:`RoadGraph.snap`. The returned polyline is the merged
     geometry of the traversed edges encoded at precision 6; no straight-line
     connector to the snapped nodes is added.
+
+    ``deadline_s`` is a cooperative wall-clock budget for the whole route call;
+    the A* loop checks it every ~1024 heap pops and raises
+    :class:`RouteTimeoutError`. ``max_expansions`` caps the total heap pops and
+    raises the same typed error when exceeded.
     """
+    if deadline_s is not None and (not math.isfinite(deadline_s) or deadline_s < 0):
+        raise ValueError("deadline_s must be finite and non-negative")
+    if max_expansions is not None and max_expansions < 0:
+        raise ValueError("max_expansions must be non-negative")
+    deadline_at = (
+        time.monotonic() + deadline_s if deadline_s is not None else None
+    )
+    budget = _SearchBudget(
+        deadline_at=deadline_at,
+        max_expansions=max_expansions,
+    )
+
     blocked: set[int] = set()
     for edge_id in blocked_edge_ids:
         blocked.add(graph.edge_index(edge_id))
@@ -64,13 +114,15 @@ def route(
         end_idx = graph.node_index(end_id)
         if start_idx == end_idx:
             continue
-        edge_indices.extend(_astar(graph, start_idx, end_idx, blocked))
+        edge_indices.extend(
+            _astar(graph, start_idx, end_idx, blocked, budget)
+        )
 
     geometries = [graph.edge_geometry(idx) for idx in edge_indices]
     merged = merge_geometries(geometries)
     polyline = encode_polyline(merged, precision=6)
-    distance_m = sum(float(graph.edge_length_m[idx]) for idx in edge_indices)
-    duration_s = sum(float(graph.edge_travel_time_s[idx]) for idx in edge_indices)
+    distance_m = sum(graph.edge_length(idx) for idx in edge_indices)
+    duration_s = sum(graph.edge_travel_time(idx) for idx in edge_indices)
     return RouteResult(
         polyline=polyline,
         edge_ids=tuple(graph.edge_id(idx) for idx in edge_indices),
@@ -80,7 +132,11 @@ def route(
 
 
 def _astar(
-    graph: RoadGraph, start_node: int, goal_node: int, blocked: set[int]
+    graph: RoadGraph,
+    start_node: int,
+    goal_node: int,
+    blocked: set[int],
+    budget: _SearchBudget,
 ) -> list[int]:
     """Return the ordered edge-index path with minimum travel time."""
     if start_node == goal_node:
@@ -95,6 +151,7 @@ def _astar(
     counter = 1
 
     while open_heap:
+        budget.on_pop()
         _, g_current, _, node = heapq.heappop(open_heap)
         if node in closed:
             continue
@@ -104,14 +161,13 @@ def _astar(
             return _reconstruct_path(came_via, start_node, goal_node)
         closed.add(node)
 
-        for raw_edge_idx in graph.outgoing_edges(node):
-            edge_idx = int(raw_edge_idx)
+        for edge_idx in graph.outgoing_edges(node):
             if edge_idx in blocked:
                 continue
             next_node = graph.edge_target(edge_idx)
             if next_node in closed:
                 continue
-            tentative_g = g_current + float(graph.edge_travel_time_s[edge_idx])
+            tentative_g = g_current + graph.edge_travel_time(edge_idx)
             if tentative_g < g_scores.get(next_node, float("inf")):
                 g_scores[next_node] = tentative_g
                 came_via[next_node] = (node, edge_idx)

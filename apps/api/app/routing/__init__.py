@@ -3,6 +3,7 @@
 from app.routing.errors import (
     GraphFormatError,
     NoRouteError,
+    RouteTimeoutError,
     RoutingError,
     SnapError,
     UnknownEdgeError,
@@ -15,6 +16,7 @@ __all__ = [
     "NoRouteError",
     "RoadGraph",
     "RouteResult",
+    "RouteTimeoutError",
     "RoutingError",
     "SnapError",
     "SnapResult",
