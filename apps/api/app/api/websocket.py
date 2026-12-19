@@ -24,8 +24,8 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from fastapi.exceptions import HTTPException
 from pydantic import BaseModel
 
-from app.core.deps import get_db
 from app.core.security import decode_token
+from app.db.engine import SessionLocal
 from app.db.models import Session as DbSession
 from app.db.models import User as DbUser
 
@@ -136,6 +136,9 @@ class ClientState:
 AUTH_TIMEOUT_SECONDS = 10
 HEARTBEAT_INTERVAL_SECONDS = 30
 HEARTBEAT_TIMEOUT_SECONDS = 60
+# Maximum size of a single client frame. Prevents memory exhaustion from
+# oversized JSON payloads (notably a huge guest_position or auth token).
+MAX_MESSAGE_BYTES = 64 * 1024
 
 
 # ── WebSocket endpoint ────────────────────────────────────────────────────
@@ -151,6 +154,17 @@ async def websocket_session(websocket: WebSocket, session_id: str) -> None:
         nonlocal client
         try:
             raw = await asyncio.wait_for(websocket.receive_text(), timeout=AUTH_TIMEOUT_SECONDS)
+            if len(raw.encode("utf-8")) > MAX_MESSAGE_BYTES:
+                await websocket.send_json(
+                    {
+                        "type": "error",
+                        "code": "message_too_large",
+                        "message": "Message exceeds the maximum allowed size",
+                    }
+                )
+                await websocket.close(code=status.WS_1009_MESSAGE_TOO_BIG)
+                auth_event.set()
+                return
             data = json.loads(raw)
             msg = AuthMessage(**data)
 
@@ -164,7 +178,7 @@ async def websocket_session(websocket: WebSocket, session_id: str) -> None:
                 auth_event.set()
                 return
 
-            async for db in get_db():
+            async with SessionLocal() as db:
                 user = await db.get(DbUser, user_id)
                 if user is None:
                     await websocket.send_json(
@@ -173,7 +187,6 @@ async def websocket_session(websocket: WebSocket, session_id: str) -> None:
                     await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                     auth_event.set()
                     return
-                break
 
             client = ClientState(
                 websocket=websocket,
@@ -237,9 +250,8 @@ async def websocket_session(websocket: WebSocket, session_id: str) -> None:
         return
 
     # Verify session exists and user is authorized
-    async for db in get_db():
+    async with SessionLocal() as db:
         session = await db.get(DbSession, client.session_id)
-        break
 
     if session is None:
         await websocket.send_json(
@@ -283,6 +295,17 @@ async def websocket_session(websocket: WebSocket, session_id: str) -> None:
             try:
                 raw = await websocket.receive_text()
             except WebSocketDisconnect:
+                break
+
+            if len(raw.encode("utf-8")) > MAX_MESSAGE_BYTES:
+                await websocket.send_json(
+                    {
+                        "type": "error",
+                        "code": "message_too_large",
+                        "message": "Message exceeds the maximum allowed size",
+                    }
+                )
+                await websocket.close(code=status.WS_1009_MESSAGE_TOO_BIG)
                 break
 
             try:

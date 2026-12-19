@@ -12,6 +12,7 @@ background ``expire`` pass removes fully-stale buckets periodically.
 import threading
 import time
 from collections import defaultdict
+from collections.abc import Mapping
 
 
 class RateLimiter:
@@ -100,28 +101,32 @@ auth_rate_limiter = RateLimiter(max_attempts=20, window_seconds=60)
 
 
 def client_ip_from_request(
-    headers: dict[str, str],
+    peer_ip: str | None,
+    headers: Mapping[str, str],
     trusted_proxies: list[str] | None = None,
 ) -> str:
-    """Extract the client IP from request headers.
+    """Resolve the client IP for rate limiting.
 
-    If ``trusted_proxies`` is configured and the request arrived via a
-    trusted proxy, the rightmost non-trusted IP in ``X-Forwarded-For``
-    is returned. Otherwise ``X-Real-IP`` is used, falling back to
-    ``unknown`` when neither is present.
+    The TCP peer address is authoritative. ``X-Forwarded-For`` is honored
+    *only* when the peer is listed in ``trusted_proxies``; otherwise a client
+    could spoof the header and evade the limit. When the peer is trusted, the
+    rightmost hop that is not itself a trusted proxy is the client.
+
+    ``X-Real-IP`` is intentionally ignored: it is not part of the forwarding
+    chain and would be equally spoofable.
     """
-    trusted_proxies = trusted_proxies or []
-    xff = headers.get("x-forwarded-for", "")
-    if xff and trusted_proxies:
+    trusted = set(trusted_proxies or [])
+    if peer_ip and peer_ip in trusted:
         # X-Forwarded-For: client, proxy1, proxy2
-        hops = [h.strip() for h in xff.split(",") if h.strip()]
-        # Walk from the right (closest to us) and skip trusted proxies.
+        hops = [
+            hop.strip()
+            for hop in headers.get("x-forwarded-for", "").split(",")
+            if hop.strip()
+        ]
         for hop in reversed(hops):
-            if hop not in trusted_proxies:
+            if hop not in trusted:
                 return hop
-        # All hops are trusted; fall through to unknown.
-        return "unknown"
-    real_ip = headers.get("x-real-ip", "")
-    if real_ip:
-        return real_ip
-    return "unknown"
+        if hops:
+            # Every hop is a trusted proxy; the leftmost is the origin.
+            return hops[0]
+    return peer_ip or "unknown"

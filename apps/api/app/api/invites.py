@@ -1,4 +1,5 @@
 import secrets
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from pydantic import BaseModel
@@ -63,7 +64,11 @@ async def revoke_invite(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> InviteRevokeResponse:
-    invite = await db.get(Invite, invite_id)
+    try:
+        invite_uuid = uuid.UUID(invite_id)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=404, detail="Invite not found")
+    invite = await db.get(Invite, invite_uuid)
     if invite is None:
         raise HTTPException(status_code=404, detail="Invite not found")
     session = await db.get(Session, invite.session_id)

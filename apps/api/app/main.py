@@ -46,8 +46,9 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def auth_rate_limit_middleware(request: Request, call_next):
         if request.method == "POST" and request.url.path == "/auth/anonymous":
+            peer_ip = request.client.host if request.client else None
             client_ip = client_ip_from_request(
-                dict(request.headers), settings.trusted_proxies
+                peer_ip, request.headers, settings.trusted_proxies
             )
             if not auth_rate_limiter.is_allowed(f"auth:{client_ip}"):
                 return JSONResponse(
