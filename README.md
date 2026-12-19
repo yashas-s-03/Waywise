@@ -19,7 +19,7 @@ Product statement: **"Communicate the route, not directions."**
 /
 ├── apps/
 │   ├── web/    Next.js (App Router, TypeScript strict, Tailwind)
-│   └── api/    FastAPI (Python 3.11+)
+│   └── api/    FastAPI (Python 3.14)
 ├── packages/contracts   generated types (OpenAPI/JSON Schema derived)
 ├── legacy/vite-app/ the original Vite app, kept read-only until the Next editor reaches parity
 ├── docs/     ADRs and documentation
@@ -64,7 +64,7 @@ See `.env.example` (API) and `apps/web/.env.example`.
 ## Testing
 
 - Web: `npm run test` (Vitest), `npm run lint`, `npm run build`.
-- API: `pytest`, `ruff check .`, `mypy app`.
+- API: `pytest -q --timeout=30`, `ruff check .`, `mypy app` (the test suite requires a PostgreSQL test database; see `apps/api/.env.example` and `.github/workflows/ci.yml`).
 
 ## Original hackathon attribution
 
