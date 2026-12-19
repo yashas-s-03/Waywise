@@ -19,7 +19,9 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
+import jwt as pyjwt
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
+from fastapi.exceptions import HTTPException
 from pydantic import BaseModel
 
 from app.core.deps import get_db
@@ -62,7 +64,7 @@ class ConnectionHub:
         for ws in conns:
             try:
                 await ws.send_json(message)
-            except Exception:
+            except (WebSocketDisconnect, RuntimeError):
                 dead.append(ws)
         if dead:
             async with self._lock:
@@ -123,7 +125,7 @@ class GuestPositionMessage(BaseModel):
 class ClientState:
     websocket: WebSocket
     session_id: str
-    user_id: str
+    user_id: uuid.UUID
     authenticated: bool = False
     last_version: int = 0
     last_ping: float = field(default_factory=time.time)
@@ -153,8 +155,8 @@ async def websocket_session(websocket: WebSocket, session_id: str) -> None:
             msg = AuthMessage(**data)
 
             try:
-                user_id = decode_token(msg.token)
-            except Exception:
+                user_id = uuid.UUID(decode_token(msg.token))
+            except (ValueError, pyjwt.InvalidTokenError, HTTPException):
                 await websocket.send_json(
                     {"type": "error", "code": "invalid_token", "message": "Invalid or expired token"}
                 )
@@ -185,8 +187,8 @@ async def websocket_session(websocket: WebSocket, session_id: str) -> None:
                 {"type": "error", "code": "auth_timeout", "message": "Authentication timeout"}
             )
             auth_event.set()
-        except Exception as exc:
-            logger.exception("Auth error: %s", exc)
+        except Exception:
+            logger.exception("Auth error")
             auth_event.set()
 
     async def send_snapshot(session: DbSession) -> None:
@@ -210,124 +212,118 @@ async def websocket_session(websocket: WebSocket, session_id: str) -> None:
                     logger.warning("Heartbeat timeout for session %s", session_id)
                     try:
                         await websocket.close(code=status.WS_1001_GOING_AWAY)
-                    except Exception:
+                    except (WebSocketDisconnect, RuntimeError):
                         pass
                     break
                 try:
                     await websocket.send_json({"type": "ping"})
-                except Exception:
+                except (WebSocketDisconnect, RuntimeError):
                     break
         except Exception:
-            pass
+            logger.exception("Heartbeat error")
 
-    try:
-        auth_task = asyncio.create_task(wait_for_auth())
-        heartbeat_task = asyncio.create_task(heartbeat())
+    auth_task = asyncio.create_task(wait_for_auth())
+    heartbeat_task = asyncio.create_task(heartbeat())
 
-        await auth_event.wait()
-        auth_task.cancel()
-        heartbeat_task.cancel()
+    await auth_event.wait()
+    auth_task.cancel()
+    heartbeat_task.cancel()
 
-        if client is None or not client.authenticated:
-            try:
-                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            except Exception:
-                pass
-            return
-
-        # Verify session exists and user is authorized
-        async for db in get_db():
-            session = await db.get(DbSession, client.session_id)
-            break
-
-        if session is None:
-            await websocket.send_json(
-                {"type": "error", "code": "session_not_found", "message": "Session not found"}
-            )
-            try:
-                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            except Exception:
-                pass
-            return
-
-        # Authorization: only host or guest may connect
-        if str(session.host_id) != str(client.user_id) and str(session.guest_id or "") != str(client.user_id):
-            await websocket.send_json(
-                {"type": "error", "code": "forbidden", "message": "Not a member of this session"}
-            )
-            try:
-                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            except Exception:
-                pass
-            return
-
-        await hub.connect(session_id, websocket)
+    if client is None or not client.authenticated:
         try:
-            await send_snapshot(session)
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        return
 
-            while True:
-                try:
-                    raw = await websocket.receive_text()
-                except WebSocketDisconnect:
-                    break
+    # Verify session exists and user is authorized
+    async for db in get_db():
+        session = await db.get(DbSession, client.session_id)
+        break
 
-                try:
-                    data = json.loads(raw)
-                except json.JSONDecodeError:
+    if session is None:
+        await websocket.send_json(
+            {"type": "error", "code": "session_not_found", "message": "Session not found"}
+        )
+        try:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        return
+
+    # Authorization: only host or guest may connect
+    if str(session.host_id) != str(client.user_id) and str(session.guest_id or "") != str(
+        client.user_id
+    ):
+        await websocket.send_json(
+            {"type": "error", "code": "forbidden", "message": "Not a member of this session"}
+        )
+        try:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        return
+
+    await hub.connect(session_id, websocket)
+    try:
+        await send_snapshot(session)
+
+        while True:
+            try:
+                raw = await websocket.receive_text()
+            except WebSocketDisconnect:
+                break
+
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                await websocket.send_json(
+                    {"type": "error", "code": "invalid_json", "message": "Invalid JSON message"}
+                )
+                continue
+
+            msg_type = data.get("type")
+
+            if msg_type == "ping":
+                if client:
+                    client.last_ping = time.time()
+                await websocket.send_json({"type": "pong"})
+            elif msg_type == "guest_position":
+                if not client or not client.authenticated:
                     await websocket.send_json(
-                        {"type": "error", "code": "invalid_json", "message": "Invalid JSON message"}
+                        {"type": "error", "code": "not_authenticated", "message": "Must authenticate first"}
                     )
                     continue
-
-                msg_type = data.get("type")
-
-                if msg_type == "ping":
-                    if client:
-                        client.last_ping = time.time()
-                    await websocket.send_json({"type": "pong"})
-                elif msg_type == "guest_position":
-                    if not client or not client.authenticated:
-                        await websocket.send_json(
-                            {"type": "error", "code": "not_authenticated", "message": "Must authenticate first"}
-                        )
-                        continue
-                    if str(session.guest_id) != str(client.user_id):
-                        await websocket.send_json(
-                            {"type": "error", "code": "forbidden", "message": "Only the guest can send position"}
-                        )
-                        continue
-                    pos = GuestPositionMessage(**data)
-                    await hub.publish(
-                        session_id,
-                        {
-                            "type": "guest_position",
-                            "session_id": session_id,
-                            "lat": pos.lat,
-                            "lng": pos.lng,
-                            "version": session.version,
-                            "guest_id": str(client.user_id),
-                        },
-                    )
-                elif msg_type == "auth":
+                if str(session.guest_id) != str(client.user_id):
                     await websocket.send_json(
-                        {"type": "error", "code": "already_authenticated", "message": "Already authenticated"}
+                        {"type": "error", "code": "forbidden", "message": "Only the guest can send position"}
                     )
-                else:
-                    await websocket.send_json(
-                        {
-                            "type": "error",
-                            "code": "unknown_message_type",
-                            "message": f"Unknown message type: {msg_type}",
-                        }
-                    )
-        except WebSocketDisconnect:
-            pass
-        finally:
-            await hub.disconnect(session_id, websocket)
-
-    except Exception as exc:
-        logger.exception("WebSocket error for session %s: %s", session_id, exc)
-        try:
-            await websocket.close(code=status.WS_1011_INTERNAL_ERROR)
-        except Exception:
-            pass
+                    continue
+                pos = GuestPositionMessage(**data)
+                await hub.publish(
+                    session_id,
+                    {
+                        "type": "guest_position",
+                        "session_id": session_id,
+                        "lat": pos.lat,
+                        "lng": pos.lng,
+                        "version": session.version,
+                        "guest_id": str(client.user_id),
+                    },
+                )
+            elif msg_type == "auth":
+                await websocket.send_json(
+                    {"type": "error", "code": "already_authenticated", "message": "Already authenticated"}
+                )
+            else:
+                await websocket.send_json(
+                    {
+                        "type": "error",
+                        "code": "unknown_message_type",
+                        "message": f"Unknown message type: {msg_type}",
+                    }
+                )
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await hub.disconnect(session_id, websocket)

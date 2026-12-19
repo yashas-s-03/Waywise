@@ -1,5 +1,6 @@
 import hashlib
 import json
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -13,11 +14,11 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-async def get_user_by_id(db: AsyncSession, user_id: str) -> User | None:
+async def get_user_by_id(db: AsyncSession, user_id: uuid.UUID) -> User | None:
     return await db.get(User, user_id)
 
 
-async def get_session_by_id(db: AsyncSession, session_id: str) -> Session | None:
+async def get_session_by_id(db: AsyncSession, session_id: uuid.UUID) -> Session | None:
     return await db.get(Session, session_id)
 
 
@@ -28,7 +29,7 @@ async def create_user(db: AsyncSession) -> User:
     return user
 
 
-async def create_session(db: AsyncSession, host_id: str) -> Session:
+async def create_session(db: AsyncSession, host_id: uuid.UUID) -> Session:
     session = Session(host_id=host_id, status="active", version=1)
     db.add(session)
     await db.flush()
@@ -43,8 +44,8 @@ async def get_invite_by_token(db: AsyncSession, token: str) -> Invite | None:
 async def claim_invite(
     db: AsyncSession,
     token: str,
-    session_id: str,
-    claimant_id: str,
+    session_id: uuid.UUID,
+    claimant_id: uuid.UUID,
 ) -> Invite:
     """Claim an invite for a specific session, binding the claimant identity.
 
@@ -60,7 +61,7 @@ async def claim_invite(
         raise LookupError("Invite revoked")
     if invite.claimed:
         raise LookupError("Invite already claimed")
-    if invite.expires_at < datetime.now():
+    if invite.expires_at < datetime.now(UTC):
         raise LookupError("Invite expired")
 
     session = await db.get(Session, session_id)
@@ -75,7 +76,7 @@ async def claim_invite(
     return invite
 
 
-async def audit(db: AsyncSession, actor_id: str | None, action: str, details: dict | None = None) -> None:
+async def audit(db: AsyncSession, actor_id: uuid.UUID | None, action: str, details: dict | None = None) -> None:
     event = AuditEvent(
         actor_id=actor_id,
         action=action,
@@ -87,7 +88,7 @@ async def audit(db: AsyncSession, actor_id: str | None, action: str, details: di
 
 async def create_invite(
     db: AsyncSession,
-    session_id: str,
+    session_id: uuid.UUID,
     token: str,
     expires_in_minutes: int | None = None,
 ) -> Invite:

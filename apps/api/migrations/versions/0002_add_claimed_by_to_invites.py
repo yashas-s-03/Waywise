@@ -18,7 +18,7 @@ depends_on = None
 def upgrade() -> None:
     op.add_column(
         "invites",
-        sa.Column("claimed_by", sa.String(length=36), nullable=True),
+        sa.Column("claimed_by", sa.Uuid(), nullable=True),
     )
     op.create_foreign_key(
         "fk_invites_claimed_by_users",

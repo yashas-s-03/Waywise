@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import get_current_user, get_host_session
+from app.core.deps import get_current_user, require_role
 from app.core.rate_limit import invite_rate_limiter
 from app.db import get_db
 from app.db.crud import create_invite
@@ -17,12 +17,28 @@ class InviteCreate(BaseModel):
     expires_in_minutes: int | None = None
 
 
-@router.post("/sessions/{session_id}/invites")
+class InviteResponse(BaseModel):
+    invite_id: str
+    token: str
+    expires_at: str
+
+
+class InviteRevokeResponse(BaseModel):
+    id: str
+    revoked: bool
+
+
+class InvitePublicResponse(BaseModel):
+    host_display_name: str
+    purpose: str
+
+
+@router.post("/sessions/{session_id}/invites", response_model=InviteResponse)
 async def create_session_invite(
-    session: Session = Depends(get_host_session),
+    session: Session = Depends(require_role("host")),
     db: AsyncSession = Depends(get_db),
     payload: InviteCreate | None = None,
-) -> dict:
+) -> InviteResponse:
     # Rate-limit invite creation per host
     if not invite_rate_limiter.is_allowed(f"invite:{session.host_id}"):
         raise HTTPException(
@@ -34,15 +50,19 @@ async def create_session_invite(
     invite = await create_invite(db, session.id, token, expires_in_minutes=expires_in)
     await db.commit()
     await db.refresh(invite)
-    return {"invite_id": str(invite.id), "token": token, "expires_at": invite.expires_at.isoformat()}
+    return InviteResponse(
+        invite_id=str(invite.id),
+        token=token,
+        expires_at=invite.expires_at.isoformat(),
+    )
 
 
-@router.post("/invites/{invite_id}/revoke")
+@router.post("/invites/{invite_id}/revoke", response_model=InviteRevokeResponse)
 async def revoke_invite(
     invite_id: str = Path(...),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
+) -> InviteRevokeResponse:
     invite = await db.get(Invite, invite_id)
     if invite is None:
         raise HTTPException(status_code=404, detail="Invite not found")
@@ -51,4 +71,28 @@ async def revoke_invite(
         raise HTTPException(status_code=403, detail="Host access required")
     invite.revoked = True
     await db.commit()
-    return {"id": str(invite.id), "revoked": True}
+    return InviteRevokeResponse(id=str(invite.id), revoked=True)
+
+
+@router.get("/invites/{token}/public", response_model=InvitePublicResponse)
+async def get_invite_public(
+    token: str,
+    db: AsyncSession = Depends(get_db),
+) -> InvitePublicResponse:
+    """Public link preview for an invite.
+
+    Returns only information safe for link previews (host display name,
+    generic purpose). Never leaks any location or route data.
+    """
+    from app.db.crud import get_invite_by_token
+
+    invite = await get_invite_by_token(db, token)
+    if invite is None:
+        raise HTTPException(status_code=404, detail="Invite not found")
+    session = await db.get(Session, invite.session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return InvitePublicResponse(
+        host_display_name=str(session.host_id),
+        purpose="wants to guide your route",
+    )

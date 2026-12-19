@@ -1,7 +1,7 @@
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config
+from sqlalchemy import create_engine, pool
 
 from app.core.config import settings
 
@@ -14,8 +14,10 @@ target_metadata = None
 
 
 def run_migrations_offline() -> None:
+    # Alembic offline mode doesn't support async drivers; use a sync URL.
+    sync_url = settings.database_url.replace("+asyncpg", "+psycopg")
     context.configure(
-        url=settings.database_url,
+        url=sync_url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -26,9 +28,9 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    section = config.get_section(config.config_ini_section, {})
-    section["sqlalchemy.url"] = settings.database_url
-    connectable = engine_from_config(section, prefix="sqlalchemy.")
+    # Alembic online mode doesn't support async drivers; use a sync engine.
+    sync_url = settings.database_url.replace("+asyncpg", "+psycopg")
+    connectable = create_engine(sync_url, poolclass=pool.NullPool)
 
     with connectable.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)

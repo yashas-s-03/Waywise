@@ -20,7 +20,8 @@ dev = [
   "httpx>=0.29.0",
   "ruff>=0.17.8",
   "mypy>=2.5.0",
-  "aiosqlite>=0.22.1",
+  "testcontainers>=4.15.0",
+  "psycopg[binary]>=3.2.0",
 ]
 
 [build-system]
@@ -32,6 +33,7 @@ include = ["app*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_mode = "auto"
 markers = [
     "asyncio: mark test as async",
 ]
@@ -39,6 +41,13 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+[tool.ruff.per-file-ignores]
+"apps/api/app/api/websocket.py" = ["BLE001"]
+"apps/api/tests/*" = ["S101"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Path", "fastapi.Query", "fastapi.Body", "fastapi.Header", "fastapi.Cookie", "fastapi.File", "fastapi.Form", "app.core.deps.require_role"]
 
 [tool.mypy]
 python_version = "3.11"
