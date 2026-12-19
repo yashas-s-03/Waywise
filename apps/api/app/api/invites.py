@@ -1,10 +1,11 @@
 import secrets
-import uuid
-from fastapi import APIRouter, Depends, HTTPException, Path
+
+from fastapi import APIRouter, Depends, HTTPException, Path, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, get_host_session
+from app.core.rate_limit import invite_rate_limiter
 from app.db import get_db
 from app.db.crud import create_invite
 from app.db.models import Invite, Session, User
@@ -22,6 +23,12 @@ async def create_session_invite(
     db: AsyncSession = Depends(get_db),
     payload: InviteCreate | None = None,
 ) -> dict:
+    # Rate-limit invite creation per host
+    if not invite_rate_limiter.is_allowed(f"invite:{session.host_id}"):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many invite attempts. Try again later.",
+        )
     token = secrets.token_hex(32)
     expires_in = payload.expires_in_minutes if payload is not None else None
     invite = await create_invite(db, session.id, token, expires_in_minutes=expires_in)
@@ -36,11 +43,7 @@ async def revoke_invite(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    try:
-        iid = uuid.UUID(invite_id)
-    except (ValueError, TypeError):
-        raise HTTPException(status_code=404, detail="Invite not found")
-    invite = await db.get(Invite, iid)
+    invite = await db.get(Invite, invite_id)
     if invite is None:
         raise HTTPException(status_code=404, detail="Invite not found")
     session = await db.get(Session, invite.session_id)

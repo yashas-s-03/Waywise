@@ -1,10 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, get_host_session, get_member_session
-from app.db import get_db
-from app.db.crud import audit, claim_invite, create_session, get_session_by_id
+from app.core.rate_limit import join_rate_limiter
+from app.db import crud, get_db
 from app.db.models import Session, User
 
 router = APIRouter()
@@ -25,14 +25,14 @@ def session_to_dict(session: Session) -> dict:
 
 
 @router.post("/sessions")
-async def create_session(
+async def create_session_route(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    session = await create_session(db, current_user.id)
+    session = await crud.create_session(db, current_user.id)
     await db.commit()
     await db.refresh(session)
-    await audit(db, current_user.id, "session.create", {"session_id": str(session.id)})
+    await crud.audit(db, current_user.id, "session.create", {"session_id": str(session.id)})
     return session_to_dict(session)
 
 
@@ -43,23 +43,30 @@ async def get_session(session: Session = Depends(get_member_session)) -> dict:
 
 @router.post("/sessions/{session_id}/join")
 async def join_session(
-    session_id: str = Path(...),
     join: JoinRequest,
+    session_id: str = Path(...),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    session = await get_session_by_id(db, session_id)
+    # Rate-limit join attempts per user
+    if not join_rate_limiter.is_allowed(f"join:{current_user.id}"):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many join attempts. Try again later.",
+        )
+
+    session = await crud.get_session_by_id(db, session_id)
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
     try:
-        await claim_invite(db, join.invite_token)
+        await crud.claim_invite(db, join.invite_token, session.id, current_user.id)
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     session.guest_id = current_user.id
     session.status = "active"
     await db.commit()
     await db.refresh(session)
-    await audit(db, current_user.id, "session.join", {"session_id": session_id})
+    await crud.audit(db, current_user.id, "session.join", {"session_id": session_id})
     return session_to_dict(session)
 
 
