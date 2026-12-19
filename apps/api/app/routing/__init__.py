@@ -8,13 +8,16 @@ from app.routing.errors import (
     UnknownEdgeError,
 )
 from app.routing.graph import RoadGraph, SnapResult
+from app.routing.router import RouteResult, route
 
 __all__ = [
     "GraphFormatError",
     "NoRouteError",
     "RoadGraph",
+    "RouteResult",
     "RoutingError",
     "SnapError",
     "SnapResult",
     "UnknownEdgeError",
+    "route",
 ]
