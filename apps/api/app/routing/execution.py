@@ -42,6 +42,11 @@ class SnapTask:
 
 
 @dataclass(frozen=True)
+class EdgeExpandTask:
+    edge_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class SnappedPointInfo:
     kind: PointKind
     via_index: int | None
@@ -112,6 +117,21 @@ def execute_route_preview(
     )
 
 
+def execute_expand_edges(
+    graph: RoadGraph, task: EdgeExpandTask
+) -> tuple[str, ...]:
+    """Validate edge ids and include both directions of each road segment."""
+    expanded: list[str] = []
+    seen: set[str] = set()
+    for edge_id in task.edge_ids:
+        graph.edge_index(edge_id)
+        for candidate in (edge_id, *graph.reverse_edge_ids(edge_id)):
+            if candidate not in seen:
+                seen.add(candidate)
+                expanded.append(candidate)
+    return tuple(expanded)
+
+
 def execute_snap(graph: RoadGraph, task: SnapTask) -> SnapOutcome:
     snap = graph.snap(task.lat, task.lon)
     edge_idx = graph.edge_index(snap.edge_id)
@@ -164,6 +184,10 @@ def worker_snap(task: SnapTask) -> SnapOutcome:
     return execute_snap(_require_worker_graph(), task)
 
 
+def worker_expand_edges(task: EdgeExpandTask) -> tuple[str, ...]:
+    return execute_expand_edges(_require_worker_graph(), task)
+
+
 # ── Backends ────────────────────────────────────────────────────────────────
 
 
@@ -177,6 +201,8 @@ class RoutingBackend(Protocol):
     ) -> RoutePreviewOutcome: ...
 
     async def snap(self, task: SnapTask) -> SnapOutcome: ...
+
+    async def expand_edges(self, task: EdgeExpandTask) -> tuple[str, ...]: ...
 
 
 class InProcessBackend:
@@ -210,6 +236,10 @@ class InProcessBackend:
     async def snap(self, task: SnapTask) -> SnapOutcome:
         graph = self._require_graph()
         return await asyncio.to_thread(execute_snap, graph, task)
+
+    async def expand_edges(self, task: EdgeExpandTask) -> tuple[str, ...]:
+        graph = self._require_graph()
+        return await asyncio.to_thread(execute_expand_edges, graph, task)
 
 
 class ProcessPoolBackend:
@@ -274,6 +304,11 @@ class ProcessPoolBackend:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(pool, worker_snap, task)
 
+    async def expand_edges(self, task: EdgeExpandTask) -> tuple[str, ...]:
+        pool = self._require_pool()
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(pool, worker_expand_edges, task)
+
 
 class RoutingService:
     """Async facade enforcing the global routing concurrency limit."""
@@ -335,6 +370,16 @@ class RoutingService:
         await self._acquire_slot(deadline_s)
         try:
             return await self._backend.snap(task)
+        finally:
+            self._semaphore.release()
+
+    async def expand_edges(
+        self, edge_ids: Sequence[str], *, deadline_s: float
+    ) -> tuple[str, ...]:
+        task = EdgeExpandTask(edge_ids=tuple(edge_ids))
+        await self._acquire_slot(deadline_s)
+        try:
+            return await self._backend.expand_edges(task)
         finally:
             self._semaphore.release()
 
