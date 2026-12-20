@@ -2,12 +2,10 @@
 
 ## Current phase
 
-Phase 2 (road graph and router) — Stage 2c (route API) is complete and
-verified; Stage 2d (benchmarks and docs for the real graph) has not been
-started. Phase 3 has not been started. Stages 2a (graph and snapping),
-2b (router), 2c.0 (scale/memory benchmark, hot-loop tables, cooperative
-deadline, ADR 0004) and 2c API (host-only route preview/snap endpoints) are
-complete.
+Phase 2 (road graph and router) — Stage 2d (real road graph, real-graph
+benchmark, sanity checks, ADR 0005) is complete and verified. All of Phase 2
+(stages 2a graph/snapping, 2b router, 2c.0 scale/memory benchmark and ADR 0004,
+2c API, 2d real graph/docs) is complete. Phase 3 has not been started.
 
 ## Completed phases
 
@@ -214,6 +212,83 @@ user. Phase 2 started only after acceptance.
 Both mutations were reverted and the targeted tests passed again; full suite
 re-verified below.
 
+## Phase 2d — Real road graph, benchmark, sanity checks, docs (complete)
+
+- `apps/api/scripts/build_graph.py` (optional `graph` extra only; runtime
+  imports neither OSMnx nor Shapely):
+  - downloads drivable OSM via OSMnx 2.2.0 (`network_type="drive"`,
+    `simplify=True`) using `--place` or `--bbox` (`min_lat min_lon max_lat
+    max_lon`), or rebuilds offline from `--extract` with no network;
+  - default central Bangalore bbox `12.91 77.54 13.03 77.69`, sized below
+    ~120k nodes (actual 53,764 after filtering);
+  - keeps only the largest strongly connected component
+    (`osmnx.truncate.largest_component(..., strongly=True)`), writes `.npz`
+    format v1 via existing `GraphBuilder`, saves the GraphML extract, keeps
+    OSMnx cache under ignored `data/osm-cache/`, and writes
+    `graph.meta.json` sidecar;
+  - converts every directed OSMnx edge (no direction inference from
+    `oneway`), preserves edge IDs `{osm_way_id}:{u}:{v}:{key}`, records the
+    smallest way id deterministically when simplification produced a list,
+    and resolves speeds from `maxspeed` or the highway fallback table;
+  - reports nodes, directed edges, one-way share (directed and segment),
+    filter drops, file size, fresh worker-equivalent load time and RSS,
+    extract path/SHA-256, bbox, and OSM attribution.
+- Built real graph (local ignored `apps/api/data/`, not committed):
+  - source central Bangalore bbox `[12.9100028, 77.5399927, 13.0299995,
+    77.6899996]`; before filter 53,937 nodes / 140,244 directed edges;
+    after largest SCC **53,764 nodes / 139,930 directed edges**; dropped
+    **173 nodes / 314 directed edges**;
+  - one-way share: **9,046 directed edges (6.46% of directed edges; 12.14% of
+    road segments)**;
+  - file size **6,275,587 bytes (5.98 MiB)**; fresh-process load **0.413 s**
+    at build with RSS **138.0 MiB** (delta +108.8 MiB). Extract SHA-256
+    `b948b464de7cf6cc0112d9deec220d179ca7c4d72c6831f0cbed9cf03df516a0`.
+- `apps/api/app/routing/metadata.py` + `GET /graph/info` (Pydantic response
+  model `GraphBuildMetadata`, 404 `graph_metadata_missing` if sidecar absent
+  or invalid). Fixture metadata sidecar written by `make_fixture_graph.py` and
+  checked in as `tests/fixtures/fixture_graph.meta.json`.
+- Canonical worker env var `ROUTE_WORKERS` (default 2), legacy
+  `ROUTE_POOL_WORKERS` alias accepted; `route_workers` property wired into
+  `ProcessPoolBackend`. `.env.example` files updated. `.gitignore` ignores
+  `data/`.
+- `apps/api/scripts/bench_router.py` (manual, not in CI) with random OD pairs
+  bucketed by straight-line distance (0-2, 2-5, 5-10, 10-20, 20+ km),
+  per-bucket p50/p95/max, failure/no-route counts, load time, RSS per worker,
+  machine info, and process pool 5-10 km runs at 1/2/4 workers under 4
+  concurrent requests.
+  - Run command: `.venv/bin/python -m scripts.bench_router
+    --samples-per-bucket 100`, seed 20261221, 100 OD pairs per bucket, 100
+    pool requests per worker config; machine Linux 7.3.6 x86_64, Intel Core
+    i5-12450H (12 logical CPUs), 15,668.3 MiB RAM, Python 3.14.10, NumPy
+    2.5.5. All requests succeeded (0 failures, 0 no-route).
+  - Fresh load 0.426 s, RSS before 36.4 MiB / after 145.2 MiB (delta +108.8).
+  - Bucket p50 / p95 / max (ms): 0-2 km 3.126 / 6.399 / 10.088; 2-5 km
+    9.935 / 21.966 / 26.209; 5-10 km 35.474 / 62.948 / 77.041; 10-20 km
+    76.654 / 130.023 / 190.371; 20+ km 154.130 / 197.235 / 228.243.
+  - Combined 0-10 km p95 **54.052 ms**, below the ~150 ms threshold, so no
+    bidirectional-A* improvement was proposed.
+  - Process-pool 5-10 km under 4 concurrent requests (100 samples each):
+    workers 1 p50/p95 149.872/237.797 ms RSS [145.6 MiB] start 0.652 s;
+    workers 2 92.532/245.114 ms RSS [145.6, 145.7] start 0.755 s; workers 4
+    85.007/154.528 ms RSS [145.7, 143.1, 145.6, 145.6] start 1.270 s. p50
+    improved with workers; p95 varied on the shared desktop host. Machine
+    info recorded in the benchmark JSON output.
+- `apps/api/tests/test_real_graph.py` (all skip cleanly when ignored real
+  graph absent):
+  - 10 known Bangalore landmarks snap within <=150 m of a road (measured max
+    edge distance 128.3 m);
+  - 5 known landmark routes exist, have connected edge chains/polylines within
+    0.2 m of snapped endpoints, and route distance is between straight-line
+    distance and 3x it (printed ratios 1.076-1.611);
+  - real one-way edge `157571649:26529606:1446114501:0` (136.6 m) has no
+    reverse edge and reverse routing detours to 973.7 m;
+  - rebuilding the graph from the same saved extract reproduces identical
+    edge IDs/arrays and metadata extract SHA-256 (stable IDs/unique IDs).
+- Docs: added `docs/adr/0005-real-road-graph-and-benchmark.md` (source, speed
+  defaults, component filtering, memory budget, `ROUTE_WORKERS=2`, benchmark
+  measurements, unmodelled turn restrictions/traffic/time-dependent
+  speeds/ferries); updated `README.md`, `LIMITATIONS.md`, `.env.example`s.
+
 ## Verification (after 2c API)
 
 Environment: Linux, Python 3.14.10 in `apps/api/.venv`; local PostgreSQL 18.6
@@ -242,29 +317,64 @@ access and no secrets are checked in.
 - Phase 2c.0: deadline mutation (`DID NOT RAISE RouteTimeoutError`) and
   expansion-budget test on 90k grid.
 
+## Verification (after 2d)
+
+Environment: Linux, Python 3.14.10 in `apps/api/.venv`; local PostgreSQL 18.6
+test database on port 5433 (`waywise_test`), optional graph extra installed
+(OSMnx 2.2.0, Shapely 2.2.0). Tests using the real graph use the ignored local
+`data/graph.npz`/`data/graph.graphml` and make no network requests.
+
+- `.venv/bin/pytest -q --timeout=30` full suite with real graph present, final
+  three random-order runs:
+  - seed `4104014168`: **109 passed**, 1 warning (Starlette `httpx` TestClient
+    deprecation), ~19.88 s
+  - seed `363289577`: **109 passed**, 1 warning, ~20.27 s
+  - seed `2970721093`: **109 passed**, 1 warning, ~20.41 s
+- Real-graph skip check with `apps/api/data/` temporarily moved away:
+  `tests/test_real_graph.py` -> **4 skipped** (`real graph data/graph.npz is
+  not built`); `tests/test_graph_metadata.py` -> **4 passed** (fixture
+  sidecar). Data directory restored afterward.
+- `.venv/bin/python -m ruff check .`: All checks passed.
+- `.venv/bin/python -m mypy app`: Success: no issues found in 27 source files.
+- Real-graph sanity run (`pytest -s tests/test_real_graph.py`): 4 passed,
+  printed 5 route distances and one-way detour evidence as recorded above.
+- Build script offline rebuild from the saved extract reproduced the graph
+  (test passed); build output reported 53,764 nodes / 139,930 directed edges.
+
+### Earlier verification (after 2c API)
+
+- 100 passed, 1 warning, three random-order runs (~10.3-10.6 s); ruff clean;
+  mypy clean in 26 source files.
+
 ## Files changed in Phase 2
 
-- `apps/api/app/routing/{__init__,errors,geo,graph,builder,speeds,router,execution}.py`
-  (`execution.py` added in 2c API; `errors.py` picklable code preservation)
+- `apps/api/app/routing/{__init__,errors,geo,graph,builder,speeds,metadata,router,execution}.py`
+  (`execution.py` added in 2c API; `errors.py` picklable code preservation;
+  `metadata.py` added in 2d)
 - `apps/api/app/api/routing.py` (new endpoints)
-- `apps/api/app/core/{config,rate_limit}.py` (new settings, routing limiters)
-- `apps/api/app/main.py` (lifespan + router wiring)
-- `apps/api/scripts/{__init__,make_fixture_graph,bench_scale}.py`
-- `apps/api/tests/fixtures/fixture_graph.npz`
-- `apps/api/tests/{routing_helpers,helpers,conftest,test_graph,test_router,test_route_api,test_auth,test_ratelimit}.py`
+- `apps/api/app/core/{config,rate_limit}.py` (new settings, routing limiters,
+  `ROUTE_WORKERS` canonical/legacy alias)
+- `apps/api/app/main.py` (lifespan + router wiring + `/graph/info`)
+- `apps/api/scripts/{__init__,make_fixture_graph,bench_scale,build_graph,bench_router}.py`
+- `apps/api/tests/fixtures/{fixture_graph.npz,fixture_graph.meta.json}`
+- `apps/api/tests/{routing_helpers,helpers,conftest,test_graph,test_router,test_route_api,test_auth,test_ratelimit,test_graph_metadata,test_real_graph}.py`
 - `apps/api/pyproject.toml` (numpy runtime; networkx dev; optional graph
   extra; sqlalchemy[asyncio]; BLE selected; conftest E402 ignore; pytest
   timeout 30)
 - `apps/api/Dockerfile`, `apps/api/.dockerignore`, `docker-compose.yml`
-- `.env.example`, `apps/api/.env.example`
+- `.env.example`, `apps/api/.env.example`, `.gitignore` (`data/` ignored)
 - `docs/adr/0004-router-scale-and-concurrency.md`
-- `LIMITATIONS.md`, `PROGRESS.md`
+- `docs/adr/0005-real-road-graph-and-benchmark.md`
+- `README.md`, `LIMITATIONS.md`, `PROGRESS.md`
 
 ## Ignore / marker counts (current)
 
 - `noqa` occurrences: 1 — inline `# noqa: BLE001` on the single top-level
   WebSocket task guard (`app/api/websocket.py`), with reason comment.
-- pytest `skip` / `skipif` / `xfail`: 0.
+- `pytest.skip` / `skipif` / `xfail`: real-graph tests skip cleanly when
+  ignored `data/graph.npz`/extract/OSMnx is absent (`requires_real_graph`
+  skipif on 3 tests + 3 explicit `pytest.skip` branches in the extract-rebuild
+  test); no xfails.
 - Ruff per-file ignores: 2 — `tests/conftest.py: E402` (env vars must be set
   before app imports) and `tests/*: S101` (pytest relies on `assert`).
   Global ruff rule selected beyond defaults: `BLE`.
@@ -275,17 +385,22 @@ access and no secrets are checked in.
   but `docker compose config/up` and GitHub-hosted CI execution are unverified.
 - Python 3.14.10 local / 3.14.11 in the rebuilt container image (3.12 not
   available locally), as documented in `LIMITATIONS.md`.
-- Real OSM extract build and real-graph benchmark are pending stage 2d
-  (network needed); OSMnx is confined to the optional `graph` extra. The
-  Docker image does not include a production graph file; `GRAPH_PATH` must be
-  supplied/mounted for non-test starts.
+- Real Bangalore graph is built locally under ignored `apps/api/data/`
+  (5.98 MiB `.npz`, 52 MiB GraphML extract); not committed. The Docker image
+  does not include a production graph file; `GRAPH_PATH` must be supplied or
+  mounted for non-test starts. Building requires the optional `graph` extra
+  and network unless rebuilding from a saved extract with `--extract`.
 - Rate limiters and WebSocket hub are in-memory single-process.
-- Process pool holds the full graph once per worker (~265 MB RSS per 90k
-  worker, ~958 MB for 360k); worker count/concurrency must fit the host memory
-  budget. Cooperative deadline checks every 1024 pops may overshoot briefly.
+- Process pool holds the full graph once per worker (measured ~145 MiB RSS per
+  worker on the real 53,764-node graph; synthetic benchmark ADR 0004 ~265 MB
+  per 90k and ~958 MB per 360k); worker count/concurrency must fit host memory.
+  Cooperative deadline checks every 1024 pops may overshoot briefly.
+- Real graph covers central Bangalore only; turn restrictions, traffic,
+  time-dependent speeds/access, ferries, and non-drivable modes are not
+  modelled (documented in ADR 0005 / LIMITATIONS.md).
 - `apps/web` remains a scaffold.
 
 ## Next actions
 
-Stage 2d (real OSM graph build, benchmarks, final docs) is pending; do not
-start stage 2d or Phase 3 until explicitly confirmed.
+Stage 2d is complete. Phase 3 has not been started; wait for explicit user
+confirmation before starting Phase 3.

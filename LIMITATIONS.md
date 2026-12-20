@@ -43,7 +43,8 @@ as a positive speed (`km/h` assumed, `mph` converted, `walk` = 5 km/h).
 Otherwise the highway-class table below is used (all km/h). Complex or
 conditional `maxspeed` values (`none`, `signals`, time-dependent tags) fall
 back to the highway table. There is no live traffic, congestion, elevation, or
-turn-delay modelling.
+turn-delay modelling. Turn restrictions, time-dependent speeds/access, and
+ferries are not modelled either.
 
 | highway | km/h |
 |---|---:|
@@ -65,8 +66,64 @@ loaded with `numpy` only (`allow_pickle=False`). Strings for edge ids are
 derived from integer way/node ids at load. The uniform-grid spatial index uses
 roughly 200 m cells, and the pure-Python A* is a prototype design: no
 contraction hierarchies, no precomputed turn tables, and no continental-scale
-benchmark yet. The checked-in fixture has 65 nodes and 227 directed edges; the
-real OSM extract and benchmark are pending (needs network).
+benchmark yet. The checked-in fixture has 65 nodes and 227 directed edges.
+
+### Real OpenStreetMap graph (measured)
+
+- Build script `apps/api/scripts/build_graph.py` uses OSMnx 2.2.0 (optional
+  `graph` extra only; runtime never imports OSMnx/Shapely) with
+  `network_type="drive"`, simplification, and the largest strongly connected
+  component. Default bbox is central Bangalore
+  `min_lat=12.91, min_lon=77.54, max_lat=13.03, max_lon=77.69`; actual saved
+  graph bbox is `[12.9100028, 77.5399927, 13.0299995, 77.6899996]`.
+- Before component filtering: 53,937 nodes / 140,244 directed edges. After
+  largest strongly connected component: **53,764 nodes / 139,930 directed
+  edges**; filter dropped 173 nodes and 314 directed edges.
+- One-way share: 9,046 directed edges without a same-way reverse = 6.46% of
+  directed edges, or 12.14% of road segments. Edge IDs are
+  `{osm_way_id}:{u}:{v}:{key}`; merged multi-way edges record the smallest way
+  id deterministically.
+- Saved file size: **6,275,587 bytes (5.98 MiB)**. Fresh-process load measured
+  0.413 s at build (RSS 138.0 MiB, delta 108.8 MiB) and 0.426 s in the
+  benchmark (RSS 145.2 MiB). Pool worker RSS observed **143.1-145.7 MiB** per
+  worker.
+- Metadata sidecar `graph.meta.json` records build date, source, bbox,
+  counts, one-way shares, filter drops, extract path/SHA-256, file size, and
+  attribution `© OpenStreetMap contributors, ODbL`; exposed at
+  `GET /graph/info` (404 `graph_metadata_missing` if sidecar absent/invalid).
+  Generated `data/` files (`.npz`, `.meta.json`, `.graphml`, `osm-cache/`) are
+  ignored by git; real-graph tests skip when `data/graph.npz` is absent.
+- The real extract is central Bangalore only; areas outside the bbox return
+  `outside_bbox` on snap. Ferries, turn restrictions, traffic, time-dependent
+  speeds, and other non-drivable modes are not modelled.
+- Manual benchmark `scripts/bench_router.py` on this graph (100 random OD pairs
+  per distance bucket, seed 20261221, Intel i5-12450H, 12 logical CPUs,
+  15,668.3 MiB RAM, Python 3.14.10, NumPy 2.5.5):
+
+| straight-line bucket | p50 ms | p95 ms | max ms |
+|---|---:|---:|---:|
+| 0-2 km | 3.126 | 6.399 | 10.088 |
+| 2-5 km | 9.935 | 21.966 | 26.209 |
+| 5-10 km | 35.474 | 62.948 | 77.041 |
+| 10-20 km | 76.654 | 130.023 | 190.371 |
+| 20+ km | 154.130 | 197.235 | 228.243 |
+
+  All 500 bucket routes succeeded (0 failures, 0 no-route). Combined 0-10 km
+  p95 was 54.052 ms, below the ~150 ms threshold, so no bidirectional A*
+  change was proposed/implemented. Process-pool 5-10 km p95 under 4
+  concurrent requests (100 samples per worker config): 1 worker 237.797 ms
+  (p50 149.872), 2 workers 245.114 ms (p50 92.532), 4 workers 154.528 ms
+  (p50 85.007), with 0 failures and worker RSS 145.6 / 145.6-145.7 /
+  143.1-145.7 MiB respectively. Tail latency is noisy on the shared desktop
+  host; p50 improved with more workers while p95 varied.
+- Sanity tests (`tests/test_real_graph.py`, local with graph built): 10
+  landmarks snapped with max edge distance 128.3 m (all <=150 m); 5 landmark
+  routes existed, connected as directed edge chains/polylines, and had route
+  distances between the straight-line distance and 3x it (ratios 1.076-1.611);
+  one real one-way edge (`157571649:26529606:1446114501:0`, 136.6 m) detoured
+  to 973.7 m in reverse; rebuilding from the same extract reproduced identical
+  edge IDs/arrays and matching extract SHA-256. These are geometric bounds,
+  not Google Maps accuracy claims.
 
 ### API route preview and snap
 
@@ -87,11 +144,14 @@ real OSM extract and benchmark are pending (needs network).
   its slot acquisition bounded by the same deadline; once a slot is acquired
   the snap itself is quick and not interruptible mid-call.
 - Execution uses a process pool with the graph loaded once per worker
-  (ADR 0004) and a semaphore (`ROUTE_MAX_CONCURRENCY`, default 2). Each worker
-  holds the graph in memory (about 265 MB RSS per 90k-node graph and 958 MB
-  per 360k-node graph); pool workers and concurrency must be sized to host
-  memory. If `ROUTE_MAX_CONCURRENCY` exceeds `ROUTE_POOL_WORKERS`, tasks can
-  also queue inside the process pool after acquiring a slot, adding latency.
+  (ADR 0004) and a semaphore (`ROUTE_MAX_CONCURRENCY`, default 2). The canonical
+  worker env var is `ROUTE_WORKERS` (default 2); `ROUTE_POOL_WORKERS` is
+  accepted as a legacy alias. Each worker holds the graph in memory (about
+  145 MiB RSS on the real 53,764-node Bangalore graph, and about 265 MB /
+  958 MB on the synthetic 90k / 360k-node graphs from ADR 0004); pool workers
+  and concurrency must be sized to host memory. If `ROUTE_MAX_CONCURRENCY`
+  exceeds `ROUTE_WORKERS`, tasks can also queue inside the process pool after
+  acquiring a slot, adding latency.
 - `ENV=test` (or `ROUTE_EXECUTION=thread`) uses the in-process thread backend
   instead of the process pool; production defaults to `process`.
 - `off_road` is only reachable on graphs with interior areas farther than
@@ -99,11 +159,13 @@ real OSM extract and benchmark are pending (needs network).
   maximum snap distance of ~108 m (no interior errors), so API tests cover
   `off_road` with a sparse custom graph.
 
-### Still to arrive in Phase 2d
+- `GET /graph/info` is public like `/health` and `/ready`; it returns the
+  configured graph's metadata sidecar or 404 `graph_metadata_missing`.
 
-The real OSM extract build, real-graph benchmark, and production docs are
-pending (they need network access). The API image does not include a built
-`data/graph.npz`; non-test starts need `GRAPH_PATH` supplied or mounted.
+The API image does not include a built `data/graph.npz`; non-test starts need
+`GRAPH_PATH` supplied/mounted or the graph built locally with
+`python -m scripts.build_graph` (optional `graph` extra and network, or saved
+`--extract` offline).
 
 ## Application / operations
 

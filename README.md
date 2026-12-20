@@ -57,9 +57,53 @@ npm run dev
 
 Web expects `NEXT_PUBLIC_API_BASE_URL` and `NEXT_PUBLIC_WS_URL` (see `apps/web/.env.example`).
 
+## Road graph build and benchmark
+
+The API runtime needs only `numpy` to read a prebuilt graph `.npz` (format
+version 1). The checked-in fixture (`apps/api/tests/fixtures/fixture_graph.npz`)
+is used by tests; a non-test server expects `apps/api/data/graph.npz` (override
+with `GRAPH_PATH`). Build data is ignored by git under `apps/api/data/`.
+
+To build a real drivable graph from OpenStreetMap (requires network access and
+the optional graph extra, OSMnx 2.2.0 + Shapely):
+
+```bash
+cd apps/api
+.venv/bin/pip install -e ".[graph]"
+.venv/bin/python -m scripts.build_graph
+# Optional: other area or an offline rebuild from a saved GraphML extract
+.venv/bin/python -m scripts.build_graph --place "Bangalore, Karnataka, India"
+.venv/bin/python -m scripts.build_graph --bbox 12.91 77.54 13.03 77.69
+.venv/bin/python -m scripts.build_graph --extract data/graph.graphml
+```
+
+`--bbox` order is `min_lat min_lon max_lat max_lon`. The default is central
+Bangalore `12.91 77.54 13.03 77.69`; the script simplifies the OSMnx drive
+network, keeps the largest strongly connected component, writes
+`data/graph.npz`, `data/graph.meta.json` (build provenance/attribution), and
+keeps the downloaded extract at `data/graph.graphml`. OSMnx response cache is
+written under `data/osm-cache/`. Rebuilding with `--extract` makes no network
+requests. `GET /graph/info` exposes the metadata sidecar; attribution is
+`© OpenStreetMap contributors, ODbL`.
+
+Manual real-graph benchmark (not run in CI):
+
+```bash
+cd apps/api
+.venv/bin/python -m scripts.bench_router
+.venv/bin/python -m scripts.bench_router --samples-per-bucket 100
+```
+
+See `docs/adr/0005-real-road-graph-and-benchmark.md` for graph source, speed
+defaults, memory budget, measured numbers, and unmodelled features.
+
 ## Environment variables
 
-See `.env.example` (API) and `apps/web/.env.example`.
+See `.env.example` (API) and `apps/web/.env.example`. Routing worker count uses
+`ROUTE_WORKERS` (default 2; `ROUTE_POOL_WORKERS` is accepted as a legacy
+alias), alongside `ROUTE_MAX_CONCURRENCY`, `ROUTE_DEADLINE_S`,
+`ROUTE_MAX_VIA_POINTS`, `ROUTE_MAX_BLOCKED_EDGES`, `ROUTE_EXECUTION`, and
+`GRAPH_PATH`.
 
 ## Testing
 
