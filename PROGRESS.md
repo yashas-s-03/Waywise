@@ -2,9 +2,12 @@
 
 ## Current phase
 
-Phase 2 (road graph and router) — in progress. Stages 2a (graph and snapping)
-and 2b (router) are complete and verified. Stages 2c (route API) and 2d
-(benchmarks and docs) are next. Phase 3 has not been started.
+Phase 2 (road graph and router) — Stage 2c (route API) is complete and
+verified; Stage 2d (benchmarks and docs for the real graph) has not been
+started. Phase 3 has not been started. Stages 2a (graph and snapping),
+2b (router), 2c.0 (scale/memory benchmark, hot-loop tables, cooperative
+deadline, ADR 0004) and 2c API (host-only route preview/snap endpoints) are
+complete.
 
 ## Completed phases
 
@@ -84,66 +87,178 @@ user. Phase 2 started only after acceptance.
   ids are expanded through `reverse_edge_ids`, so blocking a road blocks both
   directed edges of a two-way segment. Unknown blocked ids raise; no straight
   line fallback.
-- `tests/test_router.py` (12 tests): random-grid A* vs networkx property test,
-  heuristic admissibility for all reachable node pairs, blocked-edge and
-  blocked-corridor tests, reverse-direction blocking, one-way streets,
-  polyline/geometry concatenation and encode/decode round-trips, via order,
-  same-node empty route, unreachable/blocked-in cases, typed errors.
+- `tests/test_router.py`: random-grid A* vs networkx property test (270 cases
+  on grids up to 30x30), heuristic admissibility for all reachable node pairs,
+  blocked-edge/blocked-corridor/reverse-direction blocking, one-way streets,
+  polyline/geometry round-trips, via order, same-node empty route, unreachable
+  cases, typed errors.
 - Measured on the fixture (1000 random OD route calls, Python 3.14.10 venv):
   graph load 1.75 ms; route latency mean 0.32 ms, p50 0.31 ms, p95 0.45 ms,
   max 0.78 ms.
-- `pytest -q --timeout=30 tests/test_router.py::test_astar_matches_networkx_on_random_grids -v`
-  passes (property test compares our duration with networkx shortest-path
-  weight over 8 random grids, random blocked-edge sets, both reachable and
-  unreachable pairs).
 
-## Verification (after 2b)
+## Phase 2c.0 — Scale benchmark, hot-loop tables, deadline, ADR 0004 (complete)
 
-Environment: Linux, Python 3.14.10 in `apps/api/.venv`; tests require the
-local PostgreSQL 18.6 test database on port 5433 (`waywise_test`); migration
-test creates and drops a throwaway database through the postgres admin DSN.
-No test performs network access.
+- `apps/api/scripts/bench_scale.py` generates deterministic 0.001-degree grids
+  (~90k and ~360k nodes; ~15% one-way segments; cycling 20/30/40/50/60 km/h),
+  saves to `.npz`, and measures in a fresh process: machine info, load time,
+  RSS after load, and p50/p95/max route latency. It is a manual script and is
+  not part of pytest/CI.
+- Machine: Linux 7.3.6 x86_64, Intel Core i5-12450H (12 logical CPUs),
+  15,668 MB RAM, Python 3.14.10, NumPy 2.5.5. 50 routes per graph, seed
+  20261219.
+- Before (NumPy lookups inside A*):
+  - 90k nodes / 331,890 directed edges: load 0.74 s, RSS 198.8 MB,
+    p50 57.74 ms / p95 173.65 ms / max 326.74 ms.
+  - 360k nodes / 1,329,780 directed edges: load 3.11 s, RSS 693.7 MB,
+    p50 198.94 ms / p95 980.09 ms / max 1487.67 ms.
+- Hot-loop change: `RoadGraph` converts hot fields once at load to Python
+  tuples (node lat/lon, edge targets, edge times/lengths, CSR adjacency) so
+  A* does not create NumPy scalars per pop. After:
+  - 90k: load 0.76 s, RSS 264.8 MB, p50 35.73 ms / p95 105.95 ms /
+    max 221.03 ms.
+  - 360k: load 3.06 s, RSS 957.5 MB, p50 135.63 ms / p95 628.56 ms /
+    max 955.02 ms.
+- `app/routing/router.py`: `route(..., deadline_s=..., max_expansions=...)`
+  shares a `_SearchBudget` across all waypoint legs. `max_expansions` is
+  checked every pop; `deadline_s` is checked once on the first pop and then
+  every 1024 pops using `time.monotonic()`. Exceeding either raises typed
+  `RouteTimeoutError` (`code="route_timeout"`), also picklable across process
+  boundaries with its code preserved.
+- `tests/test_router.py::test_route_deadline_and_expansion_budget_on_large_graph`
+  exercises both limits on a 90k-node grid.
+- ADR `docs/adr/0004-router-scale-and-concurrency.md`: decision is a process
+  pool with the graph loaded once per worker, semaphore concurrency limit, and
+  cooperative deadline. Rationale: post-optimization p95 is still ~106 ms at
+  90k and ~629 ms at 360k, and pure-Python A* under the GIL would stall the
+  event loop in a thread pool. Memory is ~265 MB RSS per worker (90k) /
+  ~958 MB (360k), so pool size must be memory-budgeted.
 
-- `pytest -q --timeout=30`: 81 passed, 1 warning (Starlette `httpx`
-  TestClient deprecation). Includes Phase 1 auth/session/invite/rate-limit/WS/
-  migration tests plus 9 graph and 12 router tests.
-- `ruff check .`: All checks passed.
-- `mypy app`: Success: no issues found in 24 source files.
+## Phase 2c API — Host-only route preview and snap (complete)
 
-### Mutation proofs (2026-12-19)
+- `app/api/routing.py` endpoints (both `POST`, host-only via
+  `require_role("host")`, same active-session checks as other session routes):
+  - `POST /sessions/{session_id}/route/preview`: request `origin`,
+    `destination`, `via_points` (max `ROUTE_MAX_VIA_POINTS`, default 8),
+    `blocked_edge_ids` (max `ROUTE_MAX_BLOCKED_EDGES`, default 50). Validates
+    finite coordinates in WGS84 ranges and list counts. Response:
+    precision-6 encoded `polyline`, `edge_ids`, `distance_m`, `duration_s`
+    (estimated travel time), and `snapped_via` entries for origin, each via
+    (with `via_index`), and destination showing where each point actually
+    snapped (`edge_id`, `node_id`, edge/node distances).
+  - `POST /sessions/{session_id}/snap`: request `lat`, `lon`; response
+    `edge_id`, `reverse_edge_ids`, `node_id`, `edge_distance_m`,
+    `node_distance_m`, and edge geometry as a precision-6 encoded
+    `edge_polyline`, used by the UI "Block this road" flow.
+  - Typed routing failures: `SnapError` `off_road`, `outside_bbox` (also
+    `invalid_coordinate`), and `UnknownEdgeError` `unknown_edge` map to HTTP
+    422 with `{"detail": {"code": ..., "message": ...}}`; `NoRouteError`
+    `no_route` maps to 409; `RouteTimeoutError` `route_timeout` maps to 504.
+    Missing config/service yields 503. All request/response bodies use Pydantic
+    models; OpenAPI exposes response schemas (verified by test).
+  - Rate limiting: `route_preview_rate_limiter` (60/min) and
+    `snap_rate_limiter` (120/min), keyed by host user id, return 429 when
+    exceeded. Tests reset both; both endpoints are in the authorization matrix
+    in `tests/test_auth.py`.
+- `app/core/config.py`: added `GRAPH_PATH`, `ROUTE_EXECUTION` (`process`
+  default per ADR 0004, `thread` for constrained local runs), and
+  `ROUTE_POOL_WORKERS`, `ROUTE_MAX_CONCURRENCY`, `ROUTE_DEADLINE_S`,
+  `ROUTE_MAX_VIA_POINTS`, `ROUTE_MAX_BLOCKED_EDGES`. When `GRAPH_PATH` is
+  empty, `ENV=test` defaults to `tests/fixtures/fixture_graph.npz`; other
+  environments expect `apps/api/data/graph.npz`. `.env.example` and
+  `apps/api/.env.example` updated.
+- `app/routing/execution.py`:
+  - `RoutingService` async facade with `asyncio.Semaphore(max_concurrency)`;
+    queue wait is bounded by the request deadline (waiting beyond it raises
+    `RouteTimeoutError`), and route tasks receive the remaining deadline.
+  - `ProcessPoolBackend` (production/default and explicitly testable) creates a
+    spawn-context `ProcessPoolExecutor` with a worker initializer that loads
+    the graph once per worker. Startup warmup waits for every configured
+    worker via a multiprocessing barrier so all workers load the graph at app
+    startup before serving.
+  - `InProcessBackend` (used whenever `ENV=test`, or `ROUTE_EXECUTION=thread`)
+    loads the configured graph once and executes route/snap work in worker
+    threads via `asyncio.to_thread`, keeping the event loop free.
+  - `create_routing_service()` selects the backend from settings.
+- `app/main.py`: FastAPI `lifespan` builds and starts the routing service,
+  stores it on `app.state.routing_service`, and stops it on shutdown; the
+  routing router is included. `/health` and `/ready` unchanged.
+- Graph error `GraphFormatError` / unknown failures are not swallowed; load
+  failures fail startup.
+- `tests/test_route_api.py` (new) covers:
+  - successful preview (polyline/decode, edge ids, distance/duration match
+    router, snapped_via matches graph snap), blocked-edge reroute avoiding the
+    blocked edge and reverse pair;
+  - snap response, reverse ids, and decoded edge polyline;
+  - authorization by guest/outsider/anonymous/ended/revoked session, query
+    param role tampering, missing session;
+  - validation errors (range/types/counts, settings-driven max via/blocked);
+  - typed errors `outside_bbox`, `unknown_edge`, `off_road` (sparse custom
+    graph via startup `GRAPH_PATH`), `no_route` 409, deadline 504;
+  - event-loop liveness: `/health` returns < 0.5 s while a slowed route runs in
+    a worker thread;
+  - concurrency limit via controlled slow route and `ROUTE_MAX_CONCURRENCY=1`;
+    service-level concurrency and queue-deadline tests;
+  - `ProcessPoolBackend` route/snap and pickled timeout-code propagation;
+  - default graph paths per `ENV`, backend selection, and OpenAPI schemas.
+- `tests/test_ratelimit.py` adds HTTP-level tests for both new rate limiters.
+- `tests/test_auth.py` adds both endpoints to `MATRIX` with valid request
+  bodies; existing no-`role`-parameter OpenAPI test remains green.
 
-Each protection was temporarily removed, the targeted test shown failing,
-then the file restored from git and the test shown passing again.
+### Mutation proofs (2c API, 2026-12-21)
 
 | Mutation | Test(s) observed failing | Failure evidence |
 |---|---|---|
-| Remove A* blocked-edge filter | `test_blocked_edges_are_never_used`, `test_blocked_corridor_returns_no_route`, `test_astar_matches_networkx_on_random_grids` | blocked route returned same blocked edges; two `DID NOT RAISE NoRouteError` |
-| Remove reverse-edge expansion for blocked ids | `test_blocking_road_blocks_reverse_direction` | `DID NOT RAISE NoRouteError` |
-| Make fixture one-way street bidirectional (regenerate fixture) | `test_one_way_street_respected`, `test_fixture_graph_contains_required_features`, `test_reverse_edge_ids_for_two_way_one_way_and_unknown` | reverse edge present; backward route length 1 not > 1 |
-| Remove snap outside-bbox check | `test_snap_off_road_and_outside_bbox_errors` | code `off_road` instead of `outside_bbox` |
-| Remove snap max-distance check | `test_snap_off_road_and_outside_bbox_errors` | `DID NOT RAISE SnapError` |
-| X-Forwarded-For scan left-to-right instead of right-to-left | `test_forwarded_for_uses_rightmost_untrusted_hop`, `test_forwarded_for_ignores_leftmost_spoof_when_peer_is_proxy` | returned left-most spoofed `198.51.100.99` |
+| Change routing endpoint role dependency `host` -> `guest` (temporarily, both endpoints) | `test_auth.py::test_authorization_matrix`, `test_route_api.py::test_route_endpoints_enforce_host_and_active_session` | host got `403 Guest access required` (matrix); guest got `200` on route preview (`assert 200 == 403`) |
+| Inflate `create_routing_service` concurrency limit by +1 | `test_route_api.py::test_route_api_enforces_concurrency_limit` | second route entered while first held: `assert max_active_while_first_held == 1` failed with `assert 2 == 1` |
 
-Phase 1 mutation proofs (WebSocket active-session check, `require_role`
-enforcement, `revoke_invite` host check, auth/invite/join rate limits) remain
-valid and are preserved in the Phase 1 test suite; all still pass.
+Both mutations were reverted and the targeted tests passed again; full suite
+re-verified below.
 
-## Files changed in Phase 2 (so far)
+## Verification (after 2c API)
 
-- `apps/api/app/routing/__init__.py`, `errors.py`, `geo.py`, `graph.py`,
-  `builder.py`, `speeds.py`, `router.py`
-- `apps/api/scripts/__init__.py`, `scripts/make_fixture_graph.py`
+Environment: Linux, Python 3.14.10 in `apps/api/.venv`; local PostgreSQL 18.6
+test database on port 5433 (`waywise_test`) recreated as an ephemeral cluster
+in `/tmp/opencode/pgdata` after the environment restart (role `waywise_test`,
+password `waywise_test`; admin `postgres`/`postgres`). Tests seed/truncate
+tables and create/drop a throwaway migration DB. No test performs network
+access and no secrets are checked in.
+
+- `.venv/bin/pytest -q --timeout=30` (full suite, sync TestClient): 100
+  passed, 1 warning (Starlette `httpx` TestClient deprecation). Final three
+  random-order runs:
+  - seed `4104014168`: 100 passed, ~10.33 s
+  - seed `363289577`: 100 passed, ~10.38 s
+  - seed `2970721093`: 100 passed, ~10.56 s
+- `.venv/bin/python -m ruff check .`: All checks passed.
+- `.venv/bin/python -m mypy app`: Success: no issues found in 26 source files.
+- Targeted mutation runs before restore: 2 failures as recorded above.
+
+### Earlier mutation proofs (preserved)
+
+- Phase 1: WebSocket active-session check, `require_role` enforcement,
+  `revoke_invite` host check, auth/invite/join rate limits.
+- Phase 2b: A* blocked-edge filter, reverse-edge expansion, fixture one-way
+  street, snap outside-bbox and max-distance checks, X-Forwarded-For hop order.
+- Phase 2c.0: deadline mutation (`DID NOT RAISE RouteTimeoutError`) and
+  expansion-budget test on 90k grid.
+
+## Files changed in Phase 2
+
+- `apps/api/app/routing/{__init__,errors,geo,graph,builder,speeds,router,execution}.py`
+  (`execution.py` added in 2c API; `errors.py` picklable code preservation)
+- `apps/api/app/api/routing.py` (new endpoints)
+- `apps/api/app/core/{config,rate_limit}.py` (new settings, routing limiters)
+- `apps/api/app/main.py` (lifespan + router wiring)
+- `apps/api/scripts/{__init__,make_fixture_graph,bench_scale}.py`
 - `apps/api/tests/fixtures/fixture_graph.npz`
-- `apps/api/tests/routing_helpers.py`, `tests/test_graph.py`,
-  `tests/test_router.py`
+- `apps/api/tests/{routing_helpers,helpers,conftest,test_graph,test_router,test_route_api,test_auth,test_ratelimit}.py`
 - `apps/api/pyproject.toml` (numpy runtime; networkx dev; optional graph
-  extra; sqlalchemy[asyncio]; BLE selected; conftest E402 ignore; BLE001
-  per-file ignore removed; pytest `-p no:asyncio` removed)
-- `apps/api/app/api/websocket.py`, `app/core/rate_limit.py` (unchanged logic;
-  new XFF tests), `tests/test_ratelimit.py`
+  extra; sqlalchemy[asyncio]; BLE selected; conftest E402 ignore; pytest
+  timeout 30)
 - `apps/api/Dockerfile`, `apps/api/.dockerignore`, `docker-compose.yml`
-- `.env.example`, `apps/api/.env.example`, `README.md` (earlier housekeeping)
-- `LIMITATIONS.md` (new), `PROGRESS.md`
+- `.env.example`, `apps/api/.env.example`
+- `docs/adr/0004-router-scale-and-concurrency.md`
+- `LIMITATIONS.md`, `PROGRESS.md`
 
 ## Ignore / marker counts (current)
 
@@ -156,18 +271,21 @@ valid and are preserved in the Phase 1 test suite; all still pass.
 
 ## Known limitations / unverified
 
-- Docker CLI is absent; `podman build` verified the API image build, but
-  `docker compose config/up` and GitHub-hosted CI execution are unverified.
+- Docker CLI is absent; `podman build` verified the API image build earlier,
+  but `docker compose config/up` and GitHub-hosted CI execution are unverified.
 - Python 3.14.10 local / 3.14.11 in the rebuilt container image (3.12 not
   available locally), as documented in `LIMITATIONS.md`.
-- Real OSM extract build and benchmark scripts are pending stage 2d (network
-  needed); OSMnx is confined to the optional `graph` extra.
+- Real OSM extract build and real-graph benchmark are pending stage 2d
+  (network needed); OSMnx is confined to the optional `graph` extra. The
+  Docker image does not include a production graph file; `GRAPH_PATH` must be
+  supplied/mounted for non-test starts.
 - Rate limiters and WebSocket hub are in-memory single-process.
+- Process pool holds the full graph once per worker (~265 MB RSS per 90k
+  worker, ~958 MB for 360k); worker count/concurrency must fit the host memory
+  budget. Cooperative deadline checks every 1024 pops may overshoot briefly.
 - `apps/web` remains a scaffold.
 
 ## Next actions
 
-Stage 2c: authenticated host-only route preview endpoint with validation,
-rate limit, lifespan-loaded graph, thread-pool execution with timeout and
-concurrency semaphore, and tests. Then stage 2d benchmarks/docs. Do not start
-Phase 3 without explicit confirmation.
+Stage 2d (real OSM graph build, benchmarks, final docs) is pending; do not
+start stage 2d or Phase 3 until explicitly confirmed.

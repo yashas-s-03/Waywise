@@ -68,16 +68,49 @@ contraction hierarchies, no precomputed turn tables, and no continental-scale
 benchmark yet. The checked-in fixture has 65 nodes and 227 directed edges; the
 real OSM extract and benchmark are pending (needs network).
 
-### Still to arrive in Phase 2
+### API route preview and snap
 
-The API route endpoint, thread-pool/semaphore timeout execution, real-graph
-build/benchmark scripts, and graph/router ADR are not implemented yet at the
-2b checkpoint.
+- Both endpoints are host-only on an active session. `route/preview` returns
+  the merged edge geometry polyline, `edge_ids`, summed `distance_m` and
+  estimated `duration_s`, plus `snapped_via` entries for origin, every via,
+  and destination. `snap` returns the nearest edge, its reverse edge ids,
+  nearest node, distances, and the edge geometry polyline (precision 6).
+- `via_points` are capped by `ROUTE_MAX_VIA_POINTS` (default 8) and
+  `blocked_edge_ids` by `ROUTE_MAX_BLOCKED_EDGES` (default 50). Coordinates are
+  validated to finite WGS84 ranges; unknown blocked edge ids return 422
+  `unknown_edge` and no-route returns 409 `no_route`. No straight-line
+  fallback exists.
+- A route request deadline (`ROUTE_DEADLINE_S`, default 2 s) is shared across
+  waypoint legs and queue wait. The A* deadline check is cooperative (first
+  pop, then every 1024 pops), so a search may overshoot the deadline by a
+  bounded amount of work before returning 504 `route_timeout`. Snap only has
+  its slot acquisition bounded by the same deadline; once a slot is acquired
+  the snap itself is quick and not interruptible mid-call.
+- Execution uses a process pool with the graph loaded once per worker
+  (ADR 0004) and a semaphore (`ROUTE_MAX_CONCURRENCY`, default 2). Each worker
+  holds the graph in memory (about 265 MB RSS per 90k-node graph and 958 MB
+  per 360k-node graph); pool workers and concurrency must be sized to host
+  memory. If `ROUTE_MAX_CONCURRENCY` exceeds `ROUTE_POOL_WORKERS`, tasks can
+  also queue inside the process pool after acquiring a slot, adding latency.
+- `ENV=test` (or `ROUTE_EXECUTION=thread`) uses the in-process thread backend
+  instead of the process pool; production defaults to `process`.
+- `off_road` is only reachable on graphs with interior areas farther than
+  150 m from any edge; a 120x120 sample of the checked-in fixture grid found a
+  maximum snap distance of ~108 m (no interior errors), so API tests cover
+  `off_road` with a sparse custom graph.
+
+### Still to arrive in Phase 2d
+
+The real OSM extract build, real-graph benchmark, and production docs are
+pending (they need network access). The API image does not include a built
+`data/graph.npz`; non-test starts need `GRAPH_PATH` supplied or mounted.
 
 ## Application / operations
 
 - Rate limiters are in-memory and single-process: counters reset on restart
-  and are not shared between workers.
+  and are not shared between workers. Route preview (60/min) and snap
+  (120/min) are keyed by host user id; auth/invite/join use their existing
+  keys.
 - The WebSocket `ConnectionHub` is the in-memory default from ADR 0002; no
   Redis pub/sub implementation is shipped.
 - Local tests require PostgreSQL on port 5433 (`waywise_test`); Docker CLI is
