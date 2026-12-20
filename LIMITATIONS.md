@@ -162,6 +162,59 @@ benchmark yet. The checked-in fixture has 65 nodes and 227 directed edges.
 - `GET /graph/info` is public like `/health` and `/ready`; it returns the
   configured graph's metadata sidecar or 404 `graph_metadata_missing`.
 
+### Phase 3a route control (closures, proposals, auto-accept)
+
+- Closures are host-created, session-scoped road blocks over a snapped edge
+  plus server-expanded reverse directed edges; they can carry no expiry or a
+  future `expires_at`, and are only ever removed, never edited. Only active
+  (unremoved and unexpired) closures are listed or applied to new proposals.
+  At most `CLOSURE_MAX_ACTIVE` (default 20) active closures may exist per
+  session; creating one beyond the cap returns 409 `closure_limit_reached`.
+- Proposals store a server-recomputed route snapshot from host-supplied
+  origin/destination/via points, blocked edge IDs, and active closures. The
+  client cannot supply result geometry, edge IDs, or status. Effective blocked
+  edge IDs are deduplicated and capped by `ROUTE_MAX_BLOCKED_EDGES` (default
+  50); a proposal is limited to `ROUTE_MAX_VIA_POINTS` (default 8) via points
+  and a 280-character note. Pending proposals expire after `PROPOSAL_TTL_S`
+  (default 300 s). Expiry is evaluated lazily on every relevant read and
+  transition (there is no background expiry job or timer); a proposal list is
+  newest-first and capped by `PROPOSAL_LIST_LIMIT` (default 20), and the
+  `current` endpoint returns the pending proposal plus the last accepted
+  proposal (`active_proposal_id`).
+- Proposal state changes run in one service module through conditional SQL
+  updates serialized by a per-session row lock: at most one `pending` proposal
+  exists per session (enforced by the partial unique index
+  `uq_proposals_one_pending_per_session`), and creating a new one supersedes
+  the prior pending one in the same transaction. Accept/decline repeats are
+  idempotent 200; conflicting post-decision transitions return 409. Withdraw is
+  host-only while pending. Accepted proposals pin `active_proposal_id`; expired
+  pending proposals can never be accepted. Stored `graph_sha` is checked on
+  accept: a pending proposal computed on a different graph fails 409
+  `graph_changed`.
+- `graph_sha` comes from `graph.meta.json`'s `extract_sha256` (the real extract
+  digest) or, for fixture/custom graphs without an extract digest, the
+  SHA-256 of the loaded `.npz` file, held in `app.state.graph_sha` at startup.
+  There is no live graph hot-swap or migration of old proposals/closures when
+  operators change graph files; old proposals simply fail accept with
+  `graph_changed`.
+- **Safety-relevant setting:** `auto_accept_host_proposals` is **false by
+  default** and can be toggled only by the session guest (host/outsider get
+  403). When enabled, every new host proposal is stored with `status:
+  "accepted"`, `auto_accepted: true`, `decided_by` equal to the guest's user
+  ID, and immediately becomes the guest's current route without per-proposal
+  confirmation. The guest can turn it off at any time; the host cannot enable
+  or disable it. This setting bypasses individual guest review, so it should
+  only be enabled for a trusted host/session.
+- Realtime state events (`closure.created`, `closure.removed`,
+  `proposal.created`, `proposal.updated`, `settings.updated`) are published
+  only after the database transaction commits, contain session-scoped state,
+  and fan out only to connected host/guest sockets of that session. There is
+  no scheduler-generated expiry event: a `proposal.updated` with
+  `status: "expired"` is emitted only when a read, transition, or connect
+  observes the expiry. Reconnecting clients get a full snapshot; see
+  `docs/realtime.md`. The WebSocket hub and rate limiters remain in-memory
+  single-process concerns.
+
 The API image does not include a built `data/graph.npz`; non-test starts need
 `GRAPH_PATH` supplied/mounted or the graph built locally with
 `python -m scripts.build_graph` (optional `graph` extra and network, or saved
@@ -171,8 +224,10 @@ The API image does not include a built `data/graph.npz`; non-test starts need
 
 - Rate limiters are in-memory and single-process: counters reset on restart
   and are not shared between workers. Route preview (60/min) and snap
-  (120/min) are keyed by host user id; auth/invite/join use their existing
-  keys.
+  (120/min) are keyed by host user id; Phase 3a limits are closure requests
+  60/min per session, proposal creation 60/min per session, and proposal
+  actions/settings 120/min per (session, actor); auth/invite/join use their
+  existing keys.
 - The WebSocket `ConnectionHub` is the in-memory default from ADR 0002; no
   Redis pub/sub implementation is shipped.
 - Local tests require PostgreSQL on port 5433 (`waywise_test`); Docker CLI is

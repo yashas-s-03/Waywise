@@ -2,16 +2,17 @@
 
 ## Current phase
 
-Phase 2 (road graph and router) — Stage 2d (real road graph, real-graph
-benchmark, sanity checks, ADR 0005) is complete and verified. All of Phase 2
-(stages 2a graph/snapping, 2b router, 2c.0 scale/memory benchmark and ADR 0004,
-2c API, 2d real graph/docs) is complete. Phase 3 has not been started.
+Phase 3a (remote route control backend: closures, proposals, auto-accept,
+realtime events) is complete and verified. No frontend or Phase 3b/3c/3d/4
+work has been started. Wait for explicit user confirmation before continuing.
 
 ## Completed phases
 
 Phase 0 (scaffold and triage) — complete.
 Phase 1 (FastAPI backend and session security) — complete and accepted by the
 user. Phase 2 started only after acceptance.
+Phase 2 (road graph and router, stages 2a–2d) — complete and verified.
+Phase 3a (remote route control backend) — complete and verified.
 
 ## Housekeeping (before Phase 2)
 
@@ -289,6 +290,119 @@ re-verified below.
   measurements, unmodelled turn restrictions/traffic/time-dependent
   speeds/ferries); updated `README.md`, `LIMITATIONS.md`, `.env.example`s.
 
+## Phase 3a — Remote route control backend (complete)
+
+Scope completed: backend only for closures, route proposals, guest auto-accept,
+and realtime events. No frontend changes and no Phase 3b/3c/3d/Phase 4 work.
+
+### Housekeeping
+
+- `ROUTE_DEADLINE_S` default remains **2.0 s** in `app/core/config.py` and both
+  `.env.example` files. Measured real-graph 20+ km max was **228.243 ms** idle
+  and queue wait counts toward the deadline, so the default is not below 2 s
+  and was left unchanged.
+- `load_graph_sha()` in `app/routing/metadata.py` reads `extract_sha256` from
+  `graph.meta.json`, falling back to the SHA-256 of the `.npz` file when a
+  fixture/custom graph has no extract hash. `app/main.py` resolves it at
+  lifespan startup and holds it in `app.state.graph_sha` for every closure and
+  proposal (`tests/test_graph_metadata.py::test_load_graph_sha_prefers_extract_and_falls_back_to_file`,
+  `test_app_startup_holds_graph_sha_in_memory`).
+
+### Schema, migration, and settings
+
+- `app/db/models.py` adds `Closure` and `Proposal`, plus session columns
+  `auto_accept_host_proposals` (default false), `proposal_seq` (default 0),
+  and nullable `active_proposal_id` FK (`ON DELETE SET NULL`). Both new tables
+  use UUID PKs, FKs to sessions/users, JSON payload columns, note/label length
+  constraints, status/seq check constraints, indexes, and the partial unique
+  index `uq_proposals_one_pending_per_session` on `proposals(session_id)
+  WHERE status = 'pending'`; `(session_id, seq)` is unique.
+- Alembic migration `0003_route_control.py` (down_revision `0002`) creates
+  those columns/tables/indexes/FKs and drops them in `downgrade`.
+  `tests/test_migrations.py` upgrades a fresh throwaway real-Postgres database
+  to head `0003`, verifies tables, session columns, partial-unique-index
+  definition, `uq_proposals_session_seq`, closure index, and revision
+  reachability.
+- New settings/env (`app/core/config.py`, both `.env.example`s):
+  `CLOSURE_MAX_ACTIVE` (default 20), `PROPOSAL_TTL_S` (default 300),
+  `PROPOSAL_LIST_LIMIT` (default 20).
+
+### Routing and service state machine
+
+- `RoutingService.expand_edges()` in `app/routing/execution.py` expands a
+  snapped edge plus its reverse directed edges (one-way edges keep their single
+  edge), used by closures and covered by `tests/test_closures.py`.
+- `app/route_control/service.py` is the single state-machine module. All
+  proposal/closure/settings mutations lock the session row (`SELECT ... FOR
+  UPDATE`) and use conditional SQL `UPDATE ... WHERE ... RETURNING` transitions
+  (never read-then-write). Creating a proposal expires stale pending rows,
+  marks the existing pending proposal `superseded`, bumps `proposal_seq`, and
+  inserts the new row in one transaction; at most one pending proposal per
+  session is also enforced by the partial unique index.
+- Expiry is evaluated on every proposal read/transition/connect snapshot
+  (`expires_at <= now`, no background job). Accept/decline repeat returns 200
+  with the same body; opposite or terminal transitions return 409
+  `invalid_transition`. Accepting sets `active_proposal_id`; auto-accept stores
+  `accepted` with `auto_accepted=true`, `decided_by=guest_id`, `decided_at`,
+  and updates `active_proposal_id`. Accept requires `proposal.graph_sha` to
+  match the loaded graph, otherwise 409 `graph_changed`.
+- Service returns events only after commit; API/WebSocket publish committed
+  events only. Expiry observed during a return-409 transition is committed
+  first and published before the 409 response.
+
+### API and realtime
+
+- New endpoints in `app/api/route_control.py`, all with Pydantic request/response
+  models, rate limits, and authorization matrix entries:
+  - `POST /sessions/{id}/closures` (host), `DELETE
+    /sessions/{id}/closures/{closure_id}` (host), `GET
+    /sessions/{id}/closures` (member);
+  - `POST /sessions/{id}/proposals` (host, server recomputes route and stores
+    snapshot; extra client result fields rejected), `GET
+    /sessions/{id}/proposals` (member, newest-first limited),
+    `GET /sessions/{id}/proposals/current` (member, pending + last accepted);
+  - `POST /sessions/{id}/proposals/{proposal_id}/accept|decline` (guest),
+    `withdraw` (host);
+  - `PUT /sessions/{id}/settings/auto-accept` (guest only).
+- `require_route_control_role()` in `app/core/deps.py` returns typed
+  403/404/409 errors (including 409 `session_ended` for ended/revoked
+  sessions). Routing/routing-service errors reuse the Phase 2c mapping
+  (`no_route` 409, `outside_bbox`/`off_road`/`unknown_edge` 422,
+  `route_timeout` 504); unknown IDs 404; validation 422. OpenAPI still declares
+  no `role` parameter.
+- Realtime schemas in `app/route_control/schemas.py`; WebSocket connect sends a
+  `snapshot` with active closures, pending proposal, accepted proposal, and
+  settings. Post-commit events: `closure.created`, `closure.removed`,
+  `proposal.created`, `proposal.updated` (accepted/declined/withdrawn/
+  superseded/expired), `settings.updated`, fanned out strictly to sockets of
+  that session. Protocol and JSON examples for every message are in
+  `docs/realtime.md`.
+
+### Phase 3a tests (current collected counts)
+
+- New test files: `tests/test_closures.py` **18** passed, `tests/test_proposals.py`
+  **25** passed, `tests/test_realtime.py` **5** passed (48 total).
+- `tests/test_auth.py`: all 10 new endpoints added to matrix (15 tests in file),
+  including dedicated ended/revoked matrix coverage.
+- `tests/test_migrations.py`: real-Postgres migration checks (**4** collected).
+- `tests/test_graph_metadata.py`: startup/fallback graph SHA (**6** collected).
+- Full suite: **161 passed**, 1 warning (Starlette TestClient httpx
+  deprecation), no network calls.
+
+### Mutation proofs (Phase 3a, 2026-12-21)
+
+Each mutation was applied temporarily, targeted tests run, failure recorded,
+then the file was restored with `git checkout` and the suite re-verified.
+
+| Mutation | Exact failing test(s) | Observed result |
+|---|---|---|
+| (a) Relax `POST /proposals` role dependency `host` -> `member` | `tests/test_auth.py::test_authorization_matrix` | 1 failed, 44 passed |
+| (b) Relax accept role dependency `guest` -> `member` | `tests/test_proposals.py::test_proposal_missing_ids_and_wrong_roles`, `tests/test_auth.py::test_authorization_matrix` | 2 failed, 43 passed |
+| (c) Drop `Proposal.status == "pending"` atomic guard from decide UPDATE | `tests/test_proposals.py::test_concurrent_accept_and_decline_leaves_one_winner`, `test_withdraw_pending_only_and_terminal_conflicts`, `test_repeat_decision_idempotent_and_opposite_conflict` | 3 failed, 27 passed |
+| (d) Drop `Proposal.expires_at > now` from accept/decide guard | `tests/test_proposals.py::test_expired_proposal_cannot_be_accepted_and_is_expired_on_transition`, `tests/test_realtime.py::test_superseded_and_expired_changes_emit_proposal_updated` | 2 failed, 28 passed |
+| (e) Remove session scoping in `ConnectionHub.publish` (broadcast all sockets) | `tests/test_realtime.py::test_events_are_scoped_to_the_session_and_its_members` | 1 failed, 4 passed |
+| (f) Remove `unique=True` from partial pending index model | `tests/test_proposals.py::test_partial_unique_index_enforces_one_pending_per_session` (`DID NOT RAISE UniqueViolation`) | 1 failed |
+
 ## Verification (after 2c API)
 
 Environment: Linux, Python 3.14.10 in `apps/api/.venv`; local PostgreSQL 18.6
@@ -346,6 +460,46 @@ test database on port 5433 (`waywise_test`), optional graph extra installed
 - 100 passed, 1 warning, three random-order runs (~10.3-10.6 s); ruff clean;
   mypy clean in 26 source files.
 
+## Verification (after Phase 3a)
+
+Environment: Linux, Python 3.14.10 in `apps/api/.venv`; local PostgreSQL 18.6
+test database on port 5433 (`waywise_test`) recreated as an ephemeral cluster
+in `/tmp/opencode/pgdata` after the environment restart (role `waywise_test`,
+password `waywise_test`; admin `postgres`/`postgres`). The real Bangalore graph
+was present in ignored `apps/api/data/`. Tests seed/truncate tables and
+create/drop a throwaway migration DB. No test makes network access and no
+secrets are checked in.
+
+- `.venv/bin/pytest -q --timeout=30` full suite, three explicit random-order
+  runs:
+  - seed `2026122101`: **161 passed**, 1 warning (Starlette `httpx`
+    TestClient deprecation), ~25.35 s
+  - seed `2026122102`: **161 passed**, 1 warning, ~25.15 s
+  - seed `2026122103`: **161 passed**, 1 warning, ~25.10 s
+- `.venv/bin/python -m ruff check .`: All checks passed.
+- `.venv/bin/python -m mypy app`: Success: no issues found in 32 source files.
+- Targeted mutation runs before restore: exact failures recorded in the Phase
+  3a mutation-proofs table above; all six mutations reverted, full three-run
+  suite green afterward.
+
+## Files changed in Phase 3a
+
+- `apps/api/app/routing/metadata.py` (`load_graph_sha`), `app/main.py` (startup
+  `app.state.graph_sha`)
+- `apps/api/app/db/models.py` (`Closure`, `Proposal`, session settings/seq/
+  active pointer), `apps/api/migrations/versions/0003_route_control.py`
+- `apps/api/app/route_control/{__init__,schemas,service}.py` (new)
+- `apps/api/app/api/{errors,route_control,websocket}.py` (shared typed route
+  error helpers, endpoints, snapshot/event fan-out)
+- `apps/api/app/core/{config,deps,rate_limit}.py` (Phase 3a settings, typed
+  role dependency, limiters)
+- `apps/api/app/routing/execution.py` (`expand_edges`)
+- `apps/api/tests/{conftest,test_auth,test_ws,test_graph_metadata,test_migrations}.py`
+  updates and new `tests/{test_closures,test_proposals,test_realtime}.py`
+- `.env.example`, `apps/api/.env.example` (new limits)
+- `docs/realtime.md` (realtime protocol and message examples)
+- `LIMITATIONS.md`, `PROGRESS.md`
+
 ## Files changed in Phase 2
 
 - `apps/api/app/routing/{__init__,errors,geo,graph,builder,speeds,metadata,router,execution}.py`
@@ -399,8 +553,11 @@ test database on port 5433 (`waywise_test`), optional graph extra installed
   time-dependent speeds/access, ferries, and non-drivable modes are not
   modelled (documented in ADR 0005 / LIMITATIONS.md).
 - `apps/web` remains a scaffold.
+- Phase 3a route-control settings and safety limitations (including
+  guest-controlled auto-accept, lazy proposal expiry, graph SHA mismatch
+  handling, and realtime event scope) are documented in `LIMITATIONS.md`.
 
 ## Next actions
 
-Stage 2d is complete. Phase 3 has not been started; wait for explicit user
-confirmation before starting Phase 3.
+Phase 3a is complete and verified. Frontend and Phase 3b/3c/3d/Phase 4 have
+not been started; wait for explicit user confirmation before continuing.
