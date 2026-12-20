@@ -66,6 +66,18 @@ def test_settings_default_graph_paths() -> None:
     development = Settings(env="development", graph_path="")
     api_root = Path(__file__).resolve().parents[1]
     assert development.graph_path == str(api_root / "data" / "graph.npz")
+    assert development.route_workers == 2
+
+
+def test_route_workers_env_aliases(monkeypatch) -> None:
+    monkeypatch.delenv("ROUTE_WORKERS", raising=False)
+    monkeypatch.delenv("ROUTE_POOL_WORKERS", raising=False)
+    assert Settings(env="test", graph_path="").route_workers == 2
+    monkeypatch.setenv("ROUTE_WORKERS", "3")
+    assert Settings(env="test", graph_path="").route_workers == 3
+    monkeypatch.delenv("ROUTE_WORKERS")
+    monkeypatch.setenv("ROUTE_POOL_WORKERS", "4")
+    assert Settings(env="test", graph_path="").route_workers == 4
 
 
 def test_create_routing_service_selects_process_pool_outside_test(

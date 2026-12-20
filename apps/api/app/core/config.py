@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BeforeValidator, Field, model_validator
+from pydantic import AliasChoices, BeforeValidator, Field, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 _API_ROOT = Path(__file__).resolve().parents[2]
@@ -50,13 +50,26 @@ class Settings(BaseSettings):
     # worker). Tests and constrained local runs can use the in-process thread
     # backend explicitly.
     route_execution: Literal["process", "thread"] = "process"
-    route_pool_workers: int = Field(default=2, ge=1, le=32)
+    # Canonical environment variable is ROUTE_WORKERS; ROUTE_POOL_WORKERS is
+    # accepted as a legacy alias. The field retains its historical name.
+    route_pool_workers: int = Field(
+        default=2,
+        ge=1,
+        le=32,
+        validation_alias=AliasChoices("ROUTE_WORKERS", "ROUTE_POOL_WORKERS"),
+    )
     route_max_concurrency: int = Field(default=2, ge=1, le=32)
     route_deadline_s: float = Field(default=2.0, gt=0.0)
     route_max_via_points: int = Field(default=8, ge=0, le=100)
     route_max_blocked_edges: int = Field(default=50, ge=0, le=1000)
 
-    model_config = SettingsConfigDict(env_prefix="", case_sensitive=False)
+    model_config = SettingsConfigDict(
+        env_prefix="", case_sensitive=False, populate_by_name=True
+    )
+
+    @property
+    def route_workers(self) -> int:
+        return self.route_pool_workers
 
     @model_validator(mode="after")
     def _default_graph_path(self) -> Settings:

@@ -349,7 +349,7 @@ def create_routing_service() -> RoutingService:
         backend = InProcessBackend(graph_path)
     else:
         backend = ProcessPoolBackend(
-            graph_path, workers=settings.route_pool_workers
+            graph_path, workers=settings.route_workers
         )
     return RoutingService(
         backend, max_concurrency=settings.route_max_concurrency
