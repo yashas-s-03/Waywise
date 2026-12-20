@@ -2,7 +2,8 @@
 
 All counters live in memory as module-level ``RateLimiter`` instances in
 ``app.core.rate_limit`` (``auth_rate_limiter``, ``invite_rate_limiter``,
-``join_rate_limiter``). This is single-process only: counters are lost on
+``join_rate_limiter``, ``route_preview_rate_limiter``,
+``snap_rate_limiter``). This is single-process only: counters are lost on
 restart and are not shared between workers. The Redis-backed upgrade path is
 documented in ADR 0002. Memory is bounded by sliding-window pruning plus a
 periodic cleanup pass.
@@ -10,8 +11,14 @@ periodic cleanup pass.
 
 import time
 
-from app.core.rate_limit import RateLimiter, client_ip_from_request
+from app.core.rate_limit import (
+    RateLimiter,
+    client_ip_from_request,
+    route_preview_rate_limiter,
+    snap_rate_limiter,
+)
 from tests.helpers import seed_session
+from tests.routing_helpers import fixture_node_coords
 
 
 def test_auth_rate_limit_per_client_ip(client) -> None:
@@ -104,6 +111,47 @@ def test_join_rate_limit(client, pg, host, guest) -> None:
         json={"invite_token": "not-a-real-invite"},
         headers=guest["headers"],
     )
+    assert response.status_code == 429, response.text
+
+
+def test_route_preview_rate_limit(client, pg, host) -> None:
+    """A host gets the configured number of route previews per minute."""
+    session_id = seed_session(pg, host["id"])
+    origin = fixture_node_coords(0, 0)
+    destination = fixture_node_coords(0, 2)
+    body = {
+        "origin": {"lat": origin[0], "lon": origin[1]},
+        "destination": {"lat": destination[0], "lon": destination[1]},
+    }
+    url = f"/sessions/{session_id}/route/preview"
+    for attempt in range(route_preview_rate_limiter.max_attempts):
+        response = client.post(url, headers=host["headers"], json=body)
+        assert response.status_code == 200, f"attempt {attempt}: {response.text}"
+
+    response = client.post(url, headers=host["headers"], json=body)
+    assert response.status_code == 429, response.text
+
+    # The snap limiter is separate from the route-preview limiter.
+    point = fixture_node_coords(0, 0)
+    response = client.post(
+        f"/sessions/{session_id}/snap",
+        headers=host["headers"],
+        json={"lat": point[0], "lon": point[1]},
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_snap_rate_limit(client, pg, host) -> None:
+    """A host gets the configured number of snaps per minute."""
+    session_id = seed_session(pg, host["id"])
+    point = fixture_node_coords(0, 0)
+    body = {"lat": point[0], "lon": point[1]}
+    url = f"/sessions/{session_id}/snap"
+    for attempt in range(snap_rate_limiter.max_attempts):
+        response = client.post(url, headers=host["headers"], json=body)
+        assert response.status_code == 200, f"attempt {attempt}: {response.text}"
+
+    response = client.post(url, headers=host["headers"], json=body)
     assert response.status_code == 429, response.text
 
 

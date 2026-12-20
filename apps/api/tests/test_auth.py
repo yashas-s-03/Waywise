@@ -96,6 +96,20 @@ MATRIX: dict[tuple[str, str], dict[str, int]] = {
         "guest": 200,
         "revoked_guest": 200,
     },
+    ("POST", "/sessions/{session_id}/route/preview"): {
+        "anonymous": 401,
+        "outsider": 403,
+        "host": 200,
+        "guest": 403,
+        "revoked_guest": 403,
+    },
+    ("POST", "/sessions/{session_id}/snap"): {
+        "anonymous": 401,
+        "outsider": 403,
+        "host": 200,
+        "guest": 403,
+        "revoked_guest": 403,
+    },
 }
 
 # Framework-generated documentation routes are not part of the API matrix.
@@ -173,6 +187,13 @@ def test_authorization_matrix(
             body: dict[str, Any] | None = None
             if url.endswith("/join"):
                 body = {"invite_token": "not-a-real-invite"}
+            elif url.endswith("/route/preview"):
+                body = {
+                    "origin": {"lat": 12.9, "lon": 77.59},
+                    "destination": {"lat": 12.9, "lon": 77.592},
+                }
+            elif url.endswith("/snap"):
+                body = {"lat": 12.9, "lon": 77.59}
 
             headers = role_headers[role]
             if method == "GET":
