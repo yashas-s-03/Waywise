@@ -18,6 +18,9 @@ out/
 .env.local
 *.local
 
+# Generated data / prebuilt road graph extracts (do not commit graph files)
+data/
+
 # Caches
 .vite/
 .pytest_cache/
