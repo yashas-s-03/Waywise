@@ -12,9 +12,14 @@ are used.
 """
 
 import os
+from pathlib import Path
 
 # Must happen before the first ``app.*`` import.
 os.environ["ENV"] = "test"
+os.environ.setdefault(
+    "GRAPH_PATH",
+    str(Path(__file__).parent / "fixtures" / "fixture_graph.npz"),
+)
 os.environ.setdefault(
     "DATABASE_URL",
     "postgresql+asyncpg://waywise_test:waywise_test@localhost:5433/waywise_test",
@@ -43,6 +48,8 @@ from app.core.rate_limit import (
     auth_rate_limiter,
     invite_rate_limiter,
     join_rate_limiter,
+    route_preview_rate_limiter,
+    snap_rate_limiter,
 )
 from app.db.models import Base
 from app.main import app
@@ -61,6 +68,8 @@ def reset_rate_limiters() -> None:
     auth_rate_limiter.reset()
     invite_rate_limiter.reset()
     join_rate_limiter.reset()
+    route_preview_rate_limiter.reset()
+    snap_rate_limiter.reset()
 
 
 @pytest.fixture(scope="session", autouse=True)

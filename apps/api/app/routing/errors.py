@@ -8,10 +8,15 @@ class RoutingError(Exception):
 
     code = "routing_error"
 
-    def __init__(self, message: str, *, code: str | None = None) -> None:
+    def __init__(self, message: str, code: str | None = None) -> None:
         super().__init__(message)
         if code is not None:
             self.code = code
+
+    def __reduce__(self) -> tuple[type[RoutingError], tuple[str, str]]:
+        # Preserve the instance-specific code across process boundaries (for
+        # example ``SnapError(..., code="outside_bbox")`` from a pool worker).
+        return (self.__class__, (str(self), self.code))
 
 
 class SnapError(RoutingError):

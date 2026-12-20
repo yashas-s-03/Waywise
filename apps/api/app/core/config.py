@@ -1,8 +1,13 @@
 import json
-from typing import Annotated, Any
+from pathlib import Path
+from typing import Annotated, Any, Literal
 
-from pydantic import BeforeValidator
+from pydantic import BeforeValidator, Field, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+_API_ROOT = Path(__file__).resolve().parents[2]
+_TEST_FIXTURE_GRAPH = _API_ROOT / "tests" / "fixtures" / "fixture_graph.npz"
+_DEFAULT_GRAPH_PATH = _API_ROOT / "data" / "graph.npz"
 
 
 def _parse_str_list(v: Any) -> Any:
@@ -38,7 +43,29 @@ class Settings(BaseSettings):
     # app is directly exposed; the TCP peer address is then always used.
     trusted_proxies: Annotated[list[str], NoDecode, BeforeValidator(_parse_str_list)] = []
 
+    # Prebuilt road graph loaded once at app startup. When unset, tests use
+    # the checked-in fixture and other environments expect data/graph.npz.
+    graph_path: str = ""
+    # "process" follows ADR 0004 (process pool with the graph loaded once per
+    # worker). Tests and constrained local runs can use the in-process thread
+    # backend explicitly.
+    route_execution: Literal["process", "thread"] = "process"
+    route_pool_workers: int = Field(default=2, ge=1, le=32)
+    route_max_concurrency: int = Field(default=2, ge=1, le=32)
+    route_deadline_s: float = Field(default=2.0, gt=0.0)
+    route_max_via_points: int = Field(default=8, ge=0, le=100)
+    route_max_blocked_edges: int = Field(default=50, ge=0, le=1000)
+
     model_config = SettingsConfigDict(env_prefix="", case_sensitive=False)
+
+    @model_validator(mode="after")
+    def _default_graph_path(self) -> Settings:
+        if not self.graph_path:
+            default_path = (
+                _TEST_FIXTURE_GRAPH if self.env == "test" else _DEFAULT_GRAPH_PATH
+            )
+            self.graph_path = str(default_path)
+        return self
 
 
 settings = Settings()

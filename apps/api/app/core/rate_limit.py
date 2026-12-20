@@ -98,6 +98,9 @@ invite_rate_limiter = RateLimiter(max_attempts=5, window_seconds=60)
 join_rate_limiter = RateLimiter(max_attempts=10, window_seconds=60)
 # Auth attempts: 20 per minute per client IP.
 auth_rate_limiter = RateLimiter(max_attempts=20, window_seconds=60)
+# Host-only routing endpoints, keyed by host user id.
+route_preview_rate_limiter = RateLimiter(max_attempts=60, window_seconds=60)
+snap_rate_limiter = RateLimiter(max_attempts=120, window_seconds=60)
 
 
 def client_ip_from_request(
