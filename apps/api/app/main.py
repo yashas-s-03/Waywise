@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
@@ -14,6 +14,7 @@ from app.core.config import settings
 from app.core.logging import RequestIdMiddleware, setup_logging
 from app.core.rate_limit import auth_rate_limiter, client_ip_from_request
 from app.routing.execution import create_routing_service
+from app.routing.metadata import GraphBuildMetadata, load_graph_metadata
 
 setup_logging()
 
@@ -57,6 +58,27 @@ def create_app() -> FastAPI:
     @app.get("/ready", response_model=HealthResponse)
     async def ready() -> HealthResponse:
         return HealthResponse(status="ready")
+
+    @app.get(
+        "/graph/info",
+        response_model=GraphBuildMetadata,
+        responses={
+            status.HTTP_404_NOT_FOUND: {
+                "description": "Graph metadata sidecar is missing or invalid"
+            }
+        },
+    )
+    async def graph_info() -> GraphBuildMetadata:
+        metadata = load_graph_metadata(settings.graph_path)
+        if metadata is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "graph_metadata_missing",
+                    "message": "Graph metadata is not available for the configured graph",
+                },
+            )
+        return metadata
 
     # Auth rate limiting: per client IP, honoring trusted proxies via
     # X-Forwarded-For. Protects /auth/anonymous from brute-force abuse.

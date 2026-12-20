@@ -40,6 +40,13 @@ MATRIX: dict[tuple[str, str], dict[str, int]] = {
         "guest": 200,
         "revoked_guest": 200,
     },
+    ("GET", "/graph/info"): {
+        "anonymous": 200,
+        "outsider": 200,
+        "host": 200,
+        "guest": 200,
+        "revoked_guest": 200,
+    },
     ("POST", "/sessions"): {
         "anonymous": 401,
         "outsider": 200,
