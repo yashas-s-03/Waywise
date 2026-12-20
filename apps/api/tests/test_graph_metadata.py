@@ -14,7 +14,9 @@ from app.main import create_app
 from app.routing.metadata import (
     OSM_ATTRIBUTION,
     GraphBuildMetadata,
+    file_sha256,
     load_graph_metadata,
+    load_graph_sha,
     metadata_path_for,
     write_graph_metadata,
 )
@@ -123,3 +125,18 @@ def test_graph_info_openapi_response_model(client) -> None:
     assert success_schema["$ref"] == "#/components/schemas/GraphBuildMetadata"
     assert "404" in operation["responses"]
     assert "security" not in operation or not operation["security"]
+
+
+def test_load_graph_sha_prefers_extract_and_falls_back_to_file(tmp_path: Path) -> None:
+    graph_path = tmp_path / "graph.npz"
+    shutil.copyfile(FIXTURE_PATH, graph_path)
+    assert load_graph_metadata(graph_path) is None
+    assert load_graph_sha(graph_path) == file_sha256(graph_path)
+
+    metadata = _sample_metadata()
+    write_graph_metadata(graph_path, metadata)
+    assert load_graph_sha(graph_path) == metadata.extract_sha256
+
+
+def test_app_startup_holds_graph_sha_in_memory(client) -> None:
+    assert client.app.state.graph_sha == file_sha256(FIXTURE_PATH)

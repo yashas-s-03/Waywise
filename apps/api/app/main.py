@@ -14,7 +14,7 @@ from app.core.config import settings
 from app.core.logging import RequestIdMiddleware, setup_logging
 from app.core.rate_limit import auth_rate_limiter, client_ip_from_request
 from app.routing.execution import create_routing_service
-from app.routing.metadata import GraphBuildMetadata, load_graph_metadata
+from app.routing.metadata import GraphBuildMetadata, load_graph_metadata, load_graph_sha
 
 setup_logging()
 
@@ -26,11 +26,14 @@ class HealthResponse(BaseModel):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     service = create_routing_service()
+    graph_sha = load_graph_sha(settings.graph_path)
     await service.start()
+    app.state.graph_sha = graph_sha
     app.state.routing_service = service
     try:
         yield
     finally:
+        app.state.graph_sha = None
         app.state.routing_service = None
         await service.stop()
 

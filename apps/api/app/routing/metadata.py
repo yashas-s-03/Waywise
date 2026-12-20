@@ -7,6 +7,7 @@ small JSON file beside it (``graph.npz`` -> ``graph.meta.json``).
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Literal
@@ -42,6 +43,15 @@ class GraphBuildMetadata(BaseModel):
     file_size_bytes: int | None = Field(default=None, gt=0)
 
 
+def file_sha256(path: str | Path) -> str:
+    """Return the SHA-256 hex digest of a file, read in bounded chunks."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def metadata_path_for(graph_path: str | Path) -> Path:
     """Return the sidecar metadata path for a graph file."""
     return Path(graph_path).with_suffix(".meta.json")
@@ -70,3 +80,17 @@ def load_graph_metadata(graph_path: str | Path) -> GraphBuildMetadata | None:
         return GraphBuildMetadata.model_validate(raw)
     except ValidationError:
         return None
+
+
+def load_graph_sha(graph_path: str | Path) -> str:
+    """Resolve the graph provenance SHA held in memory at app startup.
+
+    Prefer the source extract SHA recorded in ``graph.meta.json`` (the real
+    roadmap graph). Synthetic/custom graphs may omit an extract; in that case
+    hash the prebuilt ``.npz`` itself so every proposal still records the
+    exact graph it was computed on.
+    """
+    metadata = load_graph_metadata(graph_path)
+    if metadata is not None and metadata.extract_sha256:
+        return metadata.extract_sha256
+    return file_sha256(graph_path)
