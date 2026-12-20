@@ -101,6 +101,10 @@ auth_rate_limiter = RateLimiter(max_attempts=20, window_seconds=60)
 # Host-only routing endpoints, keyed by host user id.
 route_preview_rate_limiter = RateLimiter(max_attempts=60, window_seconds=60)
 snap_rate_limiter = RateLimiter(max_attempts=120, window_seconds=60)
+# Phase 3a route-control mutating endpoints.
+closure_rate_limiter = RateLimiter(max_attempts=60, window_seconds=60)
+proposal_rate_limiter = RateLimiter(max_attempts=60, window_seconds=60)
+proposal_action_rate_limiter = RateLimiter(max_attempts=120, window_seconds=60)
 
 
 def client_ip_from_request(

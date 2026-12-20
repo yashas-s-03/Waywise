@@ -110,6 +110,10 @@ def test_ws_sends_snapshot_on_connect(client, pg) -> None:
         "version": 1,
         "host_id": host_id,
         "guest_id": guest_id,
+        "closures": [],
+        "pending_proposal": None,
+        "accepted_proposal": None,
+        "settings": {"auto_accept_host_proposals": False},
     }
 
 

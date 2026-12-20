@@ -46,8 +46,11 @@ from sqlalchemy.pool import NullPool
 
 from app.core.rate_limit import (
     auth_rate_limiter,
+    closure_rate_limiter,
     invite_rate_limiter,
     join_rate_limiter,
+    proposal_action_rate_limiter,
+    proposal_rate_limiter,
     route_preview_rate_limiter,
     snap_rate_limiter,
 )
@@ -70,6 +73,9 @@ def reset_rate_limiters() -> None:
     join_rate_limiter.reset()
     route_preview_rate_limiter.reset()
     snap_rate_limiter.reset()
+    closure_rate_limiter.reset()
+    proposal_rate_limiter.reset()
+    proposal_action_rate_limiter.reset()
 
 
 @pytest.fixture(scope="session", autouse=True)

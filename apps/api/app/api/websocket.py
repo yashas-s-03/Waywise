@@ -16,7 +16,7 @@ import logging
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -29,6 +29,9 @@ from app.core.security import decode_token
 from app.db.engine import SessionLocal
 from app.db.models import Session as DbSession
 from app.db.models import User as DbUser
+from app.route_control import service as route_control_service
+from app.route_control.schemas import ServerEventMessage
+from app.route_control.service import RouteControlError
 
 logger = logging.getLogger(__name__)
 
@@ -81,16 +84,13 @@ class ConnectionHub:
 hub = ConnectionHub()
 
 
+async def publish_events(events: Iterable[ServerEventMessage]) -> None:
+    """Fan out committed state events, strictly scoped by session id."""
+    for event in events:
+        await hub.publish(event.session_id, event.model_dump(mode="json"))
+
+
 # ── Pydantic message models ───────────────────────────────────────────────
-
-
-class SnapshotMessage(BaseModel):
-    type: str = "snapshot"
-    session_id: str
-    status: str
-    version: int
-    host_id: str
-    guest_id: str | None = None
 
 
 class ErrorMessage(BaseModel):
@@ -215,16 +215,6 @@ async def websocket_session(websocket: WebSocket, session_id: str) -> None:
         finally:
             auth_event.set()
 
-    async def send_snapshot(session: DbSession) -> None:
-        msg = SnapshotMessage(
-            session_id=str(session.id),
-            status=session.status,
-            version=session.version,
-            host_id=str(session.host_id),
-            guest_id=str(session.guest_id) if session.guest_id else None,
-        )
-        await websocket.send_json(msg.model_dump())
-
     async def heartbeat() -> None:
         while client is not None and client.authenticated:
             await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
@@ -295,9 +285,25 @@ async def websocket_session(websocket: WebSocket, session_id: str) -> None:
             pass
         return
 
+    try:
+        async with SessionLocal() as snapshot_db:
+            snapshot, expired_events = await route_control_service.build_snapshot(
+                snapshot_db, session.id
+            )
+    except RouteControlError as exc:
+        await websocket.send_json(
+            {"type": "error", "code": exc.code, "message": str(exc)}
+        )
+        try:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        return
+
     await hub.connect(session_id, websocket)
     try:
-        await send_snapshot(session)
+        await websocket.send_json(snapshot.model_dump(mode="json"))
+        await publish_events(expired_events)
 
         while True:
             try:

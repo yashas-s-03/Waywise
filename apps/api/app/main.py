@@ -7,6 +7,7 @@ from starlette.responses import JSONResponse
 
 from app.api.auth import router as auth_router
 from app.api.invites import router as invites_router
+from app.api.route_control import router as route_control_router
 from app.api.routing import router as routing_router
 from app.api.sessions import router as sessions_router
 from app.api.websocket import router as websocket_router
@@ -52,6 +53,7 @@ def create_app() -> FastAPI:
     app.include_router(sessions_router)
     app.include_router(invites_router)
     app.include_router(routing_router)
+    app.include_router(route_control_router)
     app.include_router(websocket_router)
 
     @app.get("/health", response_model=HealthResponse)

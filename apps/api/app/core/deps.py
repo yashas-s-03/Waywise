@@ -125,3 +125,60 @@ def require_role(role: Literal["host", "guest"]) -> Callable:
         return session
 
     return _dependency
+
+
+def require_route_control_role(
+    role: Literal["host", "guest", "member"],
+) -> Callable:
+    """Role dependency for Phase 3a endpoints with typed errors.
+
+    Membership is checked before session state so outsiders always get 403;
+    members of an ended/revoked session get typed 409 ``session_ended``.
+    """
+
+    async def _dependency(
+        session_id: str = Path(...),
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> Session:
+        try:
+            sid = uuid.UUID(session_id)
+        except (ValueError, TypeError):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"code": "session_not_found", "message": "Session not found"},
+            )
+        session = await db.get(Session, sid)
+        if session is None or (
+            session.expires_at is not None
+            and session.expires_at < datetime.now(UTC)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"code": "session_not_found", "message": "Session not found"},
+            )
+        is_host = session.host_id == current_user.id
+        is_guest = session.guest_id is not None and session.guest_id == current_user.id
+        if not (is_host or is_guest):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"code": "forbidden", "message": "Not a member of this session"},
+            )
+        if session.status != "active":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "session_ended", "message": "Session is no longer active"},
+            )
+        if role == "host" and not is_host:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"code": "forbidden", "message": "Host access required"},
+            )
+        if role == "guest" and not is_guest:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"code": "forbidden", "message": "Guest access required"},
+            )
+        return session
+
+    return _dependency

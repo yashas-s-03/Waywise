@@ -12,8 +12,10 @@ from app.core.config import settings
 from app.core.security import _validate_jwt_secret, create_token
 from app.main import app
 from tests.helpers import seed_invite, seed_session
+from tests.routing_helpers import fixture_node_coords, load_fixture_graph
 
 ALL_ROLES = ("anonymous", "outsider", "host", "guest", "revoked_guest")
+_FIXTURE_EDGE_ID = load_fixture_graph().edge_id(0)
 
 # Expected status code for every (method, path, role). This is the single
 # source of truth for the authorization matrix; the coverage tests below fail
@@ -117,6 +119,76 @@ MATRIX: dict[tuple[str, str], dict[str, int]] = {
         "guest": 403,
         "revoked_guest": 403,
     },
+    ("POST", "/sessions/{session_id}/closures"): {
+        "anonymous": 401,
+        "outsider": 403,
+        "host": 200,
+        "guest": 403,
+        "revoked_guest": 403,
+    },
+    ("DELETE", "/sessions/{session_id}/closures/{closure_id}"): {
+        "anonymous": 401,
+        "outsider": 403,
+        "host": 404,
+        "guest": 403,
+        "revoked_guest": 403,
+    },
+    ("GET", "/sessions/{session_id}/closures"): {
+        "anonymous": 401,
+        "outsider": 403,
+        "host": 200,
+        "guest": 200,
+        "revoked_guest": 403,
+    },
+    ("POST", "/sessions/{session_id}/proposals"): {
+        "anonymous": 401,
+        "outsider": 403,
+        "host": 200,
+        "guest": 403,
+        "revoked_guest": 403,
+    },
+    ("GET", "/sessions/{session_id}/proposals"): {
+        "anonymous": 401,
+        "outsider": 403,
+        "host": 200,
+        "guest": 200,
+        "revoked_guest": 403,
+    },
+    ("GET", "/sessions/{session_id}/proposals/current"): {
+        "anonymous": 401,
+        "outsider": 403,
+        "host": 200,
+        "guest": 200,
+        "revoked_guest": 403,
+    },
+    ("POST", "/sessions/{session_id}/proposals/{proposal_id}/accept"): {
+        "anonymous": 401,
+        "outsider": 403,
+        "host": 403,
+        "guest": 404,
+        "revoked_guest": 403,
+    },
+    ("POST", "/sessions/{session_id}/proposals/{proposal_id}/decline"): {
+        "anonymous": 401,
+        "outsider": 403,
+        "host": 403,
+        "guest": 404,
+        "revoked_guest": 403,
+    },
+    ("POST", "/sessions/{session_id}/proposals/{proposal_id}/withdraw"): {
+        "anonymous": 401,
+        "outsider": 403,
+        "host": 404,
+        "guest": 403,
+        "revoked_guest": 403,
+    },
+    ("PUT", "/sessions/{session_id}/settings/auto-accept"): {
+        "anonymous": 401,
+        "outsider": 403,
+        "host": 403,
+        "guest": 200,
+        "revoked_guest": 403,
+    },
 }
 
 # Framework-generated documentation routes are not part of the API matrix.
@@ -144,6 +216,58 @@ def _registered_http_endpoints() -> set[tuple[str, str]]:
             if method not in {"HEAD", "OPTIONS"}:
                 endpoints.add((method, route.path))
     return endpoints
+
+
+def test_authorization_matrix_ended_and_revoked_sessions(
+    client, pg, host, guest, outsider, revoked_guest
+) -> None:
+    """Every route-control endpoint rejects ended/revoked sessions with 409."""
+    missing = "00000000-0000-0000-0000-000000000000"
+    requests: list[tuple[str, str, dict[str, Any] | None]] = [
+        (
+            "POST",
+            "/sessions/{session_id}/closures",
+            {"edge_id": _FIXTURE_EDGE_ID, "label": "matrix closure"},
+        ),
+        ("DELETE", f"/sessions/{{session_id}}/closures/{missing}", None),
+        ("GET", "/sessions/{session_id}/closures", None),
+        ("POST", "/sessions/{session_id}/proposals", {"origin": {}, "destination": {}}),
+        ("GET", "/sessions/{session_id}/proposals", None),
+        ("GET", "/sessions/{session_id}/proposals/current", None),
+        ("POST", f"/sessions/{{session_id}}/proposals/{missing}/accept", None),
+        ("POST", f"/sessions/{{session_id}}/proposals/{missing}/decline", None),
+        ("POST", f"/sessions/{{session_id}}/proposals/{missing}/withdraw", None),
+        (
+            "PUT",
+            "/sessions/{session_id}/settings/auto-accept",
+            {"auto_accept_host_proposals": True},
+        ),
+    ]
+    roles = {
+        "anonymous": (None, 401),
+        "outsider": (outsider["headers"], 403),
+        "host": (host["headers"], 409),
+        "guest": (guest["headers"], 409),
+        "revoked_guest": (revoked_guest["headers"], 403),
+    }
+    for status_value in ("ended", "revoked"):
+        session_id = seed_session(
+            pg, host["id"], guest["id"], status=status_value
+        )
+        seed_session(pg, host["id"], revoked_guest["id"], status="revoked")
+        for method, template, body in requests:
+            url = template.replace("{session_id}", session_id)
+            for role, (headers, expected) in roles.items():
+                kwargs: dict[str, Any] = {"headers": headers}
+                if body is not None:
+                    kwargs["json"] = body
+                response = client.request(method, url, **kwargs)
+                assert response.status_code == expected, (
+                    f"{method} {url} as {role} on {status_value} session: expected "
+                    f"{expected}, got {response.status_code}: {response.text}"
+                )
+                if expected == 409:
+                    assert response.json()["detail"]["code"] == "session_ended"
 
 
 def test_every_registered_endpoint_has_matrix_entry() -> None:
@@ -190,21 +314,37 @@ def test_authorization_matrix(
                 url = url.replace("{invite_id}", missing_invite)
             if "{token}" in url:
                 url = url.replace("{token}", public_token)
+            if "{closure_id}" in url:
+                url = url.replace("{closure_id}", missing_invite)
+            if "{proposal_id}" in url:
+                url = url.replace("{proposal_id}", missing_invite)
 
             body: dict[str, Any] | None = None
             if url.endswith("/join"):
                 body = {"invite_token": "not-a-real-invite"}
-            elif url.endswith("/route/preview"):
+            elif url.endswith("/route/preview") or (
+                method == "POST" and url.endswith("/proposals")
+            ):
+                origin = fixture_node_coords(0, 0)
+                destination = fixture_node_coords(0, 2)
                 body = {
-                    "origin": {"lat": 12.9, "lon": 77.59},
-                    "destination": {"lat": 12.9, "lon": 77.592},
+                    "origin": {"lat": origin[0], "lon": origin[1]},
+                    "destination": {"lat": destination[0], "lon": destination[1]},
                 }
             elif url.endswith("/snap"):
                 body = {"lat": 12.9, "lon": 77.59}
+            elif method == "POST" and url.endswith("/closures"):
+                body = {"edge_id": _FIXTURE_EDGE_ID, "label": "matrix closure"}
+            elif url.endswith("/settings/auto-accept"):
+                body = {"auto_accept_host_proposals": True}
 
             headers = role_headers[role]
             if method == "GET":
                 response = client.get(url, headers=headers)
+            elif method == "DELETE":
+                response = client.delete(url, headers=headers)
+            elif method == "PUT":
+                response = client.put(url, headers=headers, json=body)
             else:
                 response = client.post(url, headers=headers, json=body)
 
