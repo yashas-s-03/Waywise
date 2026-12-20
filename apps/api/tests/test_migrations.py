@@ -20,8 +20,16 @@ from sqlalchemy.engine import make_url
 TEST_DATABASE_URL = os.environ["DATABASE_URL"]
 API_ROOT = Path(__file__).resolve().parents[1]
 
-EXPECTED_TABLES = {"users", "sessions", "invites", "audit_events", "alembic_version"}
-EXPECTED_HEAD = "0002"
+EXPECTED_TABLES = {
+    "users",
+    "sessions",
+    "invites",
+    "audit_events",
+    "closures",
+    "proposals",
+    "alembic_version",
+}
+EXPECTED_HEAD = "0003"
 
 
 def _admin_dsn() -> str:
@@ -90,6 +98,42 @@ def test_alembic_upgrade_head_on_fresh_database() -> None:
                     )
                 }
                 assert "claimed_by" in invite_columns
+
+                session_columns = {
+                    row["column_name"]
+                    for row in conn.execute(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_name = 'sessions'"
+                    )
+                }
+                assert {
+                    "auto_accept_host_proposals",
+                    "proposal_seq",
+                    "active_proposal_id",
+                } <= session_columns
+
+                proposal_indexes = {
+                    row["indexname"]: row["indexdef"]
+                    for row in conn.execute(
+                        "SELECT indexname, indexdef FROM pg_indexes "
+                        "WHERE schemaname = 'public' AND tablename = 'proposals'"
+                    )
+                }
+                pending_index = proposal_indexes.get(
+                    "uq_proposals_one_pending_per_session"
+                )
+                assert pending_index is not None
+                assert "UNIQUE" in pending_index
+                assert "WHERE" in pending_index and "pending" in pending_index
+                assert "uq_proposals_session_seq" in proposal_indexes
+                closure_indexes = {
+                    row["indexname"]
+                    for row in conn.execute(
+                        "SELECT indexname FROM pg_indexes "
+                        "WHERE schemaname = 'public' AND tablename = 'closures'"
+                    )
+                }
+                assert "ix_closures_session_id" in closure_indexes
         finally:
             admin.execute(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
@@ -103,7 +147,7 @@ def test_alembic_upgrade_head_on_fresh_database() -> None:
             )
 
 
-@pytest.mark.parametrize("revision", ["0001", "0002"])
+@pytest.mark.parametrize("revision", ["0001", "0002", "0003"])
 def test_each_migration_is_reachable(revision: str) -> None:
     """The expected revisions exist on disk (guards against a deleted migration)."""
     versions_dir = API_ROOT / "migrations" / "versions"

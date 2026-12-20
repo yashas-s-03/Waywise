@@ -41,7 +41,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
 from app.core.rate_limit import (
@@ -61,7 +61,7 @@ PSYCOPG_DSN = TEST_DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://"
 # SQLAlchemy's sync engine needs the psycopg dialect.
 SQLALCHEMY_SYNC_URL = TEST_DATABASE_URL.replace("+asyncpg", "+psycopg")
 
-TABLES = ("audit_events", "invites", "sessions", "users")
+TABLES = ("audit_events", "invites", "closures", "proposals", "sessions", "users")
 
 
 def reset_rate_limiters() -> None:
@@ -76,7 +76,15 @@ def reset_rate_limiters() -> None:
 def _schema():
     """Create the schema once for the whole session."""
     engine = create_engine(SQLALCHEMY_SYNC_URL, poolclass=NullPool)
-    Base.metadata.drop_all(engine)
+    # CASCADE removes any stale pre-Phase-3a schema (including tables added by
+    # older test runs) before recreating the current metadata from scratch.
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "DROP TABLE IF EXISTS audit_events, invites, closures, proposals, "
+                "sessions, users CASCADE"
+            )
+        )
     Base.metadata.create_all(engine)
     engine.dispose()
     yield

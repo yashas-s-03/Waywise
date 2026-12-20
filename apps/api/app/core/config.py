@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     route_deadline_s: float = Field(default=2.0, gt=0.0)
     route_max_via_points: int = Field(default=8, ge=0, le=100)
     route_max_blocked_edges: int = Field(default=50, ge=0, le=1000)
+    # Phase 3a remote route control limits.
+    closure_max_active: int = Field(default=20, ge=0, le=200)
+    proposal_ttl_s: int = Field(default=300, ge=1)
+    proposal_list_limit: int = Field(default=20, ge=1, le=100)
 
     model_config = SettingsConfigDict(
         env_prefix="", case_sensitive=False, populate_by_name=True
