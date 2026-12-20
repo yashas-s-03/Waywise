@@ -7,18 +7,16 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 
+from app.api.errors import (
+    ErrorResponse,
+    get_routing_service,
+    routing_http_exception,
+)
 from app.core.config import settings
 from app.core.deps import require_role
 from app.core.rate_limit import route_preview_rate_limiter, snap_rate_limiter
 from app.db.models import Session
-from app.routing.errors import (
-    NoRouteError,
-    RouteTimeoutError,
-    RoutingError,
-    SnapError,
-    UnknownEdgeError,
-)
-from app.routing.execution import RoutingService
+from app.routing.errors import RoutingError
 
 router = APIRouter()
 
@@ -84,15 +82,6 @@ class SnapResponse(BaseModel):
     edge_polyline: str
 
 
-class ErrorDetail(BaseModel):
-    code: str
-    message: str
-
-
-class ErrorResponse(BaseModel):
-    detail: ErrorDetail
-
-
 ROUTE_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     409: {"model": ErrorResponse, "description": "No route exists"},
     422: {"model": ErrorResponse, "description": "Invalid or unroutable point"},
@@ -102,34 +91,6 @@ SNAP_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     422: {"model": ErrorResponse, "description": "Invalid or unroutable point"},
     504: {"model": ErrorResponse, "description": "Routing deadline exceeded"},
 }
-
-
-def _get_routing_service(request: Request) -> RoutingService:
-    service = getattr(request.app.state, "routing_service", None)
-    if not isinstance(service, RoutingService):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={
-                "code": "routing_unavailable",
-                "message": "Routing service is not ready",
-            },
-        )
-    return service
-
-
-def _routing_http_exception(exc: RoutingError) -> HTTPException:
-    if isinstance(exc, RouteTimeoutError):
-        status_code = status.HTTP_504_GATEWAY_TIMEOUT
-    elif isinstance(exc, NoRouteError):
-        status_code = status.HTTP_409_CONFLICT
-    elif isinstance(exc, (SnapError, UnknownEdgeError)):
-        status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
-    else:
-        status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
-    return HTTPException(
-        status_code=status_code,
-        detail={"code": exc.code, "message": str(exc)},
-    )
 
 
 @router.post(
@@ -149,7 +110,7 @@ async def preview_route(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many route preview requests. Try again later.",
         )
-    service = _get_routing_service(request)
+    service = get_routing_service(request)
     try:
         outcome = await service.route_preview(
             origin=(payload.origin.lat, payload.origin.lon),
@@ -159,7 +120,7 @@ async def preview_route(
             deadline_s=settings.route_deadline_s,
         )
     except RoutingError as exc:
-        raise _routing_http_exception(exc) from exc
+        raise routing_http_exception(exc) from exc
     return RoutePreviewResponse(
         polyline=outcome.polyline,
         edge_ids=list(outcome.edge_ids),
@@ -194,7 +155,7 @@ async def snap_point(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many snap requests. Try again later.",
         )
-    service = _get_routing_service(request)
+    service = get_routing_service(request)
     try:
         outcome = await service.snap(
             lat=payload.lat,
@@ -202,7 +163,7 @@ async def snap_point(
             deadline_s=settings.route_deadline_s,
         )
     except RoutingError as exc:
-        raise _routing_http_exception(exc) from exc
+        raise routing_http_exception(exc) from exc
     return SnapResponse(
         edge_id=outcome.edge_id,
         reverse_edge_ids=list(outcome.reverse_edge_ids),
