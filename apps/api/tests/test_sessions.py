@@ -90,6 +90,38 @@ def test_join_is_idempotent_for_the_same_guest(client, pg, host, guest) -> None:
     assert str(invite_row["claimed_by"]) == guest["id"]
 
 
+def test_join_repeat_is_refused_after_invite_revoked(client, pg, host, guest) -> None:
+    session_id = _create_session(client, host)["id"]
+    invite = _create_invite(client, host, session_id)
+
+    first = client.post(
+        f"/sessions/{session_id}/join",
+        json={"invite_token": invite["token"]},
+        headers=guest["headers"],
+    )
+    assert first.status_code == 200, first.text
+
+    revoke = client.post(
+        f"/invites/{invite['invite_id']}/revoke",
+        headers=host["headers"],
+    )
+    assert revoke.status_code == 200, revoke.text
+    assert revoke.json() == {"id": invite["invite_id"], "revoked": True}
+
+    repeat = client.post(
+        f"/sessions/{session_id}/join",
+        json={"invite_token": invite["token"]},
+        headers=guest["headers"],
+    )
+    assert repeat.status_code == 400, repeat.text
+    assert "revoked" in repeat.json()["detail"].lower()
+
+    audit_rows = pg.execute(
+        "SELECT actor_id FROM audit_events WHERE action = 'session.join'"
+    ).fetchall()
+    assert len(audit_rows) == 1
+
+
 def test_join_repeat_still_rejects_another_user(client, pg, host, guest, outsider) -> None:
     session_id = _create_session(client, host)["id"]
     invite = _create_invite(client, host, session_id)
