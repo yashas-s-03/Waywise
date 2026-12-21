@@ -98,14 +98,39 @@ def test_public_invite_leaks_no_location_or_route_data(client, pg, host) -> None
     response = client.get(f"/invites/{token}/public")
     assert response.status_code == 200, response.text
     data = response.json()
-    assert set(data) == {"host_display_name", "purpose"}
-    for forbidden in ("lat", "lng", "route", "polyline", "geometry", "waypoints", "location"):
+    assert set(data) == {"host_display_name", "purpose", "session_id"}
+    assert data["session_id"] == session_id
+    for forbidden in (
+        "lat",
+        "lng",
+        "route",
+        "polyline",
+        "geometry",
+        "waypoints",
+        "location",
+        "host_id",
+        "guest_id",
+        "invite_id",
+    ):
         assert forbidden not in data
 
 
 def test_public_invite_unknown_token_returns_404(client) -> None:
     response = client.get("/invites/00000000-0000-0000-0000-000000000000/public")
     assert response.status_code == 404, response.text
+
+
+def test_public_invite_expired_and_revoked_match_unknown_404(client, pg, host) -> None:
+    session_id = seed_session(pg, host["id"])
+    _, expired_token = seed_invite(pg, session_id, expired=True)
+    _, revoked_token = seed_invite(pg, session_id, revoked=True)
+
+    unknown = client.get("/invites/00000000-0000-0000-0000-000000000000/public")
+    expired = client.get(f"/invites/{expired_token}/public")
+    revoked = client.get(f"/invites/{revoked_token}/public")
+
+    assert unknown.status_code == expired.status_code == revoked.status_code == 404
+    assert unknown.json() == expired.json() == revoked.json()
 
 
 def test_revoke_unknown_invite_returns_404(client, host) -> None:

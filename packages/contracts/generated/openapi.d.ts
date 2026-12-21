@@ -95,8 +95,8 @@ export interface paths {
          * Get Invite Public
          * @description Public link preview for an invite.
          *
-         *     Returns only information safe for link previews (host display name,
-         *     generic purpose). Never leaks any location or route data.
+         *     Returns only information safe for link previews (session id, host display
+         *     name, generic purpose). Never leaks any location or route data.
          */
         get: operations["get_invite_public_invites__token__public_get"];
         put?: never;
@@ -540,6 +540,8 @@ export interface components {
             host_display_name: string;
             /** Purpose */
             purpose: string;
+            /** Session Id */
+            session_id: string;
         };
         /** InviteResponse */
         InviteResponse: {

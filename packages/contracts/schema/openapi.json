@@ -470,9 +470,14 @@
           "purpose": {
             "title": "Purpose",
             "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
           }
         },
         "required": [
+          "session_id",
           "host_display_name",
           "purpose"
         ],
@@ -1246,7 +1251,7 @@
     },
     "/invites/{token}/public": {
       "get": {
-        "description": "Public link preview for an invite.\n\nReturns only information safe for link previews (host display name,\ngeneric purpose). Never leaks any location or route data.",
+        "description": "Public link preview for an invite.\n\nReturns only information safe for link previews (session id, host display\nname, generic purpose). Never leaks any location or route data.",
         "operationId": "get_invite_public_invites__token__public_get",
         "parameters": [
           {

@@ -21,7 +21,7 @@ from app.core.rate_limit import (
     route_preview_rate_limiter,
     snap_rate_limiter,
 )
-from tests.helpers import seed_session
+from tests.helpers import seed_invite, seed_session
 from tests.routing_helpers import fixture_node_coords
 
 
@@ -38,6 +38,27 @@ def test_auth_rate_limit_per_client_ip(client) -> None:
 
     response = client.post(
         "/auth/anonymous", headers={"X-Forwarded-For": "203.0.113.11"}
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_public_invite_rate_limit_per_client_ip(client, pg, host) -> None:
+    """31st public invite preview from one IP is rejected; another IP works."""
+    session_id = seed_session(pg, host["id"])
+    _, token = seed_invite(pg, session_id)
+    headers = {"X-Forwarded-For": "203.0.113.30"}
+
+    for attempt in range(30):
+        response = client.get(f"/invites/{token}/public", headers=headers)
+        assert response.status_code == 200, f"attempt {attempt}: {response.text}"
+
+    response = client.get(f"/invites/{token}/public", headers=headers)
+    assert response.status_code == 429, response.text
+    assert "Too many" in response.json()["detail"]
+
+    response = client.get(
+        f"/invites/{token}/public",
+        headers={"X-Forwarded-For": "203.0.113.31"},
     )
     assert response.status_code == 200, response.text
 
