@@ -1,8 +1,14 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { makeClosure, makeProposal, stateFromSnapshot } from "@/test/helpers";
+import {
+  makeClosure,
+  makeProposal,
+  makeSnapshot,
+  stateFromSnapshot,
+} from "@/test/helpers";
+import { reduceRealtime } from "@/lib/realtime/reducer";
 
 import {
   SessionShell,
@@ -141,6 +147,58 @@ describe("SessionShell guest decisions", () => {
     );
     expect(screen.getByRole("button", { name: "Accept" })).toBeDisabled();
     expect(screen.getByText(/This state is not live/i)).toBeInTheDocument();
+  });
+
+  it("shows the declined proposal to the host", () => {
+    let state = stateFromSnapshot(
+      makeSnapshot({
+        version: 3,
+        pending_proposal: makeProposal({
+          id: "proposal-1",
+          note: "Take the ring road",
+        }),
+      }),
+    );
+    state = reduceRealtime(state, {
+      type: "event",
+      message: {
+        type: "proposal.updated",
+        session_id: "session-1",
+        version: 4,
+        proposal: makeProposal({
+          id: "proposal-1",
+          note: "Take the ring road",
+          status: "declined",
+          decided_at: "2026-12-21T10:00:20Z",
+          decided_by: "guest-1",
+        }),
+      },
+    });
+    render(
+      <SessionShell
+        {...makeProps({ role: "host", state, handlers: makeHandlers() })}
+      />,
+    );
+
+    expect(screen.getByText("You are the host")).toBeInTheDocument();
+    const declinedHeading = screen.getByRole("heading", {
+      name: "Declined proposal",
+    });
+    const declinedSection = declinedHeading.closest("section");
+    expect(declinedSection).not.toBeNull();
+    expect(
+      within(declinedSection as HTMLElement).getByText(/Take the ring road/),
+    ).toBeInTheDocument();
+    expect(
+      within(declinedSection as HTMLElement).getByText(/^Declined (?!proposal)/),
+    ).toBeInTheDocument();
+    expect(
+      within(declinedSection as HTMLElement).getByText(/Estimate: 432 m/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("No pending proposal.")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Accept" }),
+    ).not.toBeInTheDocument();
   });
 
   it("lets the host create a proposal and does not show guest controls", async () => {

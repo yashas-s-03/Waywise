@@ -140,3 +140,99 @@ test("host creates a session and the guest receives and accepts a live proposal"
     await guestContext.close();
   }
 });
+
+test("guest declines a live proposal and the host sees it as declined", async ({
+  browser,
+}) => {
+  const hostContext = await browser.newContext({
+    baseURL: "http://localhost:3000",
+  });
+  const guestContext = await browser.newContext({
+    baseURL: "http://localhost:3000",
+  });
+  const hostPage = await hostContext.newPage();
+  const guestPage = await guestContext.newPage();
+
+  const hostErrors: string[] = [];
+  const guestErrors: string[] = [];
+  hostPage.on("pageerror", (error) => hostErrors.push(String(error)));
+  guestPage.on("pageerror", (error) => guestErrors.push(String(error)));
+
+  try {
+    await hostPage.goto("/");
+    await hostPage.getByRole("link", { name: "Start a session" }).click();
+    await hostPage.getByRole("button", { name: "Create session" }).click();
+    const inviteUrl = await hostPage.getByLabel("Invite link").inputValue();
+
+    await guestPage.goto(inviteUrl);
+    await guestPage.getByRole("button", { name: "Join session" }).click();
+    await expect(guestPage).toHaveURL(/\/s\/[0-9a-f-]+$/);
+    await expect(guestPage.locator('[data-connection="live"]')).toBeVisible();
+
+    await hostPage.getByRole("link", { name: "Open session" }).click();
+    await expect(hostPage).toHaveURL(/\/s\/[0-9a-f-]+$/);
+    await expect(hostPage.locator('[data-connection="live"]')).toBeVisible();
+
+    await hostPage.evaluate(() => {
+      (window as unknown as { __waywiseMarker?: string }).__waywiseMarker =
+        "host-page";
+    });
+    await guestPage.evaluate(() => {
+      (window as unknown as { __waywiseMarker?: string }).__waywiseMarker =
+        "guest-page";
+    });
+
+    await hostPage.getByLabel("Origin latitude").fill("12.9000");
+    await hostPage.getByLabel("Origin longitude").fill("77.5900");
+    await hostPage.getByLabel("Destination latitude").fill("12.9020");
+    await hostPage.getByLabel("Destination longitude").fill("77.5920");
+    await hostPage.getByLabel("Note (optional)").fill("Declined detour");
+    await hostPage.getByRole("button", { name: "Create proposal" }).click();
+    await expect(hostPage.getByText("Proposal sent.")).toBeVisible();
+
+    const guestPending = guestPage.locator(
+      'section[aria-labelledby="pending-heading"]',
+    );
+    await expect(guestPending.getByText("Declined detour")).toBeVisible();
+    await guestPage.getByRole("button", { name: "Decline" }).click();
+    await expect(guestPage.getByText("Proposal declined.")).toBeVisible();
+
+    const guestDeclined = guestPage.locator(
+      'section[aria-labelledby="declined-heading"]',
+    );
+    await expect(guestDeclined.getByText("Declined detour")).toBeVisible();
+    await expect(
+      guestPage
+        .locator('section[aria-labelledby="pending-heading"]')
+        .getByText("No pending proposal."),
+    ).toBeVisible();
+
+    const hostDeclined = hostPage.locator(
+      'section[aria-labelledby="declined-heading"]',
+    );
+    await expect(hostDeclined.getByText("Declined detour")).toBeVisible();
+    await expect(hostDeclined.getByText(/^Declined (?!proposal)/)).toBeVisible();
+    await expect(
+      hostPage
+        .locator('section[aria-labelledby="pending-heading"]')
+        .getByText("No pending proposal."),
+    ).toBeVisible();
+    await expect(
+      hostPage
+        .locator('section[aria-labelledby="accepted-heading"]')
+        .getByText("No accepted proposal yet."),
+    ).toBeVisible();
+    expect(
+      await hostPage.evaluate(
+        () =>
+          (window as unknown as { __waywiseMarker?: string }).__waywiseMarker,
+      ),
+    ).toBe("host-page");
+
+    expect(hostErrors).toEqual([]);
+    expect(guestErrors).toEqual([]);
+  } finally {
+    await hostContext.close();
+    await guestContext.close();
+  }
+});

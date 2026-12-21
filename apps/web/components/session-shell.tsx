@@ -76,6 +76,7 @@ export function SessionShell({
 
   const pendingProposal = snapshot?.pendingProposal ?? null;
   const acceptedProposal = snapshot?.acceptedProposal ?? null;
+  const declinedProposal = snapshot?.declinedProposal ?? null;
   const closures = snapshot?.closures ?? [];
 
   const meta = useMemo(
@@ -372,6 +373,44 @@ export function SessionShell({
               ) : (
                 <p className="mt-2 text-sm text-slate-700">
                   No accepted proposal yet.
+                </p>
+              )}
+            </section>
+
+            <section
+              aria-labelledby="declined-heading"
+              className="rounded-xl border border-slate-200 bg-white p-4"
+            >
+              <h2 id="declined-heading" className="text-lg font-semibold">
+                Declined proposal
+              </h2>
+              {declinedProposal ? (
+                <div className="mt-3 space-y-2">
+                  <p className="text-sm text-slate-700">
+                    Origin: {formatCoordinate(declinedProposal.origin)} ·
+                    Destination:{" "}
+                    {formatCoordinate(declinedProposal.destination)}
+                  </p>
+                  {declinedProposal.note ? (
+                    <p className="text-sm text-slate-700">
+                      Note: {declinedProposal.note}
+                    </p>
+                  ) : null}
+                  <p className="font-medium">
+                    {formatEstimate(
+                      declinedProposal.result.distance_m,
+                      declinedProposal.result.duration_s,
+                    )}
+                  </p>
+                  {declinedProposal.decided_at ? (
+                    <p className="text-sm text-slate-700">
+                      Declined {formatExpiry(declinedProposal.decided_at)}
+                    </p>
+                  ) : null}
+                </div>
+              ) : (
+                <p className="mt-2 text-sm text-slate-700">
+                  No declined proposal.
                 </p>
               )}
             </section>

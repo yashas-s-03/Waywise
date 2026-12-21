@@ -16,6 +16,7 @@ export interface RealtimeSnapshot {
   closures: ClosureResponse[];
   pendingProposal: ProposalResponse | null;
   acceptedProposal: ProposalResponse | null;
+  declinedProposal: ProposalResponse | null;
   settings: SessionSettingsResponse;
 }
 
@@ -43,6 +44,7 @@ export type RealtimeAction =
       closures: ClosureResponse[];
       pendingProposal: ProposalResponse | null;
       acceptedProposal: ProposalResponse | null;
+      declinedProposal?: ProposalResponse | null;
       settings?: SessionSettingsResponse;
     };
 
@@ -56,6 +58,7 @@ function snapshotFromMessage(message: SnapshotMessage): RealtimeSnapshot {
     closures: message.closures ?? [],
     pendingProposal: message.pending_proposal ?? null,
     acceptedProposal: message.accepted_proposal ?? null,
+    declinedProposal: null,
     settings: message.settings,
   };
 }
@@ -110,19 +113,22 @@ function applyEvent(
       const proposal = event.proposal;
       let pendingProposal = snapshot.pendingProposal;
       let acceptedProposal = snapshot.acceptedProposal;
+      let declinedProposal = snapshot.declinedProposal;
       if (proposal.status === "accepted") {
         acceptedProposal = proposal;
         if (pendingProposal?.id === proposal.id) pendingProposal = null;
       } else if (proposal.status === "pending") {
         pendingProposal = proposal;
-      } else if (pendingProposal?.id === proposal.id) {
-        pendingProposal = null;
+      } else {
+        if (pendingProposal?.id === proposal.id) pendingProposal = null;
+        if (proposal.status === "declined") declinedProposal = proposal;
       }
       return {
         ...snapshot,
         version: event.version,
         pendingProposal,
         acceptedProposal,
+        declinedProposal,
       };
     }
     case "settings.updated":
@@ -208,6 +214,10 @@ export function reduceRealtime(
           closures: action.closures,
           pendingProposal: action.pendingProposal,
           acceptedProposal: action.acceptedProposal,
+          declinedProposal:
+            action.declinedProposal === undefined
+              ? snapshot.declinedProposal
+              : action.declinedProposal,
           settings: action.settings ?? snapshot.settings,
         },
         version: action.version,

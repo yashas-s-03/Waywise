@@ -91,6 +91,54 @@ describe("reduceRealtime", () => {
     expect(state.snapshot?.closures).toEqual([]);
   });
 
+  it("records a declined proposal and keeps it across REST resync", () => {
+    let state = stateFromSnapshot(
+      makeSnapshot({
+        version: 3,
+        pending_proposal: makeProposal({ id: "proposal-1" }),
+      }),
+    );
+
+    state = reduceRealtime(state, {
+      type: "event",
+      message: {
+        type: "proposal.updated",
+        session_id: SESSION,
+        version: 4,
+        proposal: makeProposal({
+          id: "proposal-1",
+          status: "declined",
+          decided_at: "2026-12-21T10:00:20Z",
+          decided_by: "guest-1",
+        }),
+      },
+    });
+    expect(state.snapshot?.pendingProposal).toBeNull();
+    expect(state.snapshot?.acceptedProposal).toBeNull();
+    expect(state.snapshot?.declinedProposal?.id).toBe("proposal-1");
+    expect(state.snapshot?.declinedProposal?.status).toBe("declined");
+    expect(state.snapshot?.declinedProposal?.decided_by).toBe("guest-1");
+
+    const resynced = reduceRealtime(state, {
+      type: "resync",
+      version: 4,
+      status: "active",
+      hostId: "host-1",
+      guestId: "guest-1",
+      closures: [],
+      pendingProposal: null,
+      acceptedProposal: null,
+    });
+    expect(resynced.snapshot?.pendingProposal).toBeNull();
+    expect(resynced.snapshot?.declinedProposal?.id).toBe("proposal-1");
+
+    const freshSnapshot = reduceRealtime(resynced, {
+      type: "snapshot",
+      message: makeSnapshot({ version: 4 }),
+    });
+    expect(freshSnapshot.snapshot?.declinedProposal).toBeNull();
+  });
+
   it("ignores stale versions and treats duplicate events idempotently", () => {
     const closure = makeClosure({ id: "closure-1" });
     const state = stateFromSnapshot(makeSnapshot({ version: 4 }));
