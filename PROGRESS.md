@@ -3,11 +3,12 @@
 ## Current phase
 
 Phase 3b (web foundation: typed API client, anonymous auth storage, public
-invite preview, session shell, realtime client, and security headers) and its
-close-out fix-up are complete and verified. No map, route editor, or guest
-turn-by-turn navigation has been started. ADR 0006's identity-persistence
-recommendation is report-only and awaits an explicit user decision; token
-storage is unchanged. Wait for explicit user confirmation before continuing.
+invite preview, session shell, realtime client, and security headers), its
+close-out fix-up, and the accepted identity-persistence fix (Option 1:
+`localStorage` fallback capped at 24 hours from `auth_time`, join idempotency,
+member redirect, landing return link, and shared-profile warnings) are
+complete and verified. No map, route editor, or guest turn-by-turn navigation
+has been started. Wait for explicit user confirmation before continuing.
 
 ## Completed phases
 
@@ -17,8 +18,8 @@ user. Phase 2 started only after acceptance.
 Phase 2 (road graph and router, stages 2a–2d) — complete and verified.
 Phase 3a (remote route control backend) — complete and verified.
 Phase 3b (web foundation, preview only) — complete and verified.
-Phase 3b fix-up close-out (items 1–7) — complete and verified; identity
-persistence recommendation awaits user decision.
+Phase 3b fix-up close-out (items 1–7) — complete and verified.
+Phase 3b identity persistence fix (ADR 0006 Option 1) — complete and verified.
 
 ## Housekeeping (before Phase 2)
 
@@ -557,9 +558,11 @@ The only `rolcanlogin` role is `waywise_test`; there is no `postgres` role.
   `NEXT_PUBLIC_API_URL` (WebSocket derived from it); no third-party keys in
   source or bundle.
 - `AuthManager` authenticates anonymously on first use, keeps the token in
-  memory with `sessionStorage` reload fallback (never `localStorage`), refreshes
-  proactively about 5 minutes before expiry, retries once on 401, and never
-  logs tokens. Decision recorded in `docs/adr/0006-web-token-storage-and-security.md`.
+  memory, refreshes proactively about 5 minutes before expiry, retries once on
+  401, and never logs tokens. Decision recorded in
+  `docs/adr/0006-web-token-storage-and-security.md`. (The original
+  `sessionStorage` fallback described in this historical section was replaced
+  by the capped `localStorage` fallback in the identity fix below.)
 - `/join/[token]` is served with `Referrer-Policy: no-referrer`; after join
   the client calls `router.replace` to remove the token from the URL/history.
 - `next.config.mjs` sets a CSP scoped to the configured API origin and WebSocket
@@ -665,6 +668,74 @@ warning (Starlette TestClient httpx deprecation), 36.91 s; ruff clean; mypy
 clean (33 source files); web **11 files / 93 tests passed**, lint and typecheck
 clean; `npm run contracts` regenerated no diff; Playwright **2 passed**.
 
+### Phase 3b identity persistence fix (ADR 0006 Option 1)
+
+Commits on `feat/remote-route-control`: `37217bb` (capped `localStorage`
+auth), `9a1b034` (backend join idempotency), `1796ef2` (member redirect, leave
+action, landing return link), `bf85177` (new-tab/reopen-invite e2e); ADR,
+LIMITATIONS, and this record are in the final docs commit.
+
+- **Token storage (`37217bb`)**: memory remains primary; `localStorage`
+  (`waywise.auth.token`) replaces `sessionStorage` as the shared reload/restart
+  fallback. On load, tokens with missing `sub`/`exp`/`auth_time` or
+  `auth_time` older than 24 hours are deleted and the client re-authenticates
+  as a new anonymous user. Refresh failures with `auth_max_exceeded`,
+  `unknown_user`, or `invalid_signature` delete the stored token in addition
+  to the existing 401 handling. Unit tests cover cap expiry, the boundary
+  inside the cap, missing `auth_time`, cleanup for each refresh failure code,
+  and leave clearing both stored token and last-session id.
+- **Leave session (`1796ef2`)**: the session shell has a visible "Leave
+  session" button; the session view handler calls `AuthManager.leave()` (which
+  clears the stored token and `waywise.lastSessionId`) and `router.replace("/")`.
+  Component test renders `SessionView` with a real stored token and last-session
+  id and asserts both are removed on click.
+- **Join idempotency (`9a1b034`)**: `POST /sessions/{id}/join` by the guest who
+  already claimed that session's non-revoked invite returns the same 200 session
+  body without claiming again or writing another `session.join` audit event;
+  other users (including the host) still get the same 400 "Invite already
+  claimed", and an invite for a different session is still rejected with 400.
+  No schema change; regenerated contracts had no diff.
+- **Join page and landing (`1796ef2`)**: a signed-in member opening an invite
+  gets `GET /sessions/{id}` first and is sent to `/s/{id}` via `router.replace`
+  without calling join (token stripping preserved); non-members still see the
+  preview and join flow. The landing page shows "Return to your session" when
+  `waywise.lastSessionId` resolves to a reachable session (200) and clears the
+  stored id on 403/404. `waywise.lastSessionId` is written when a host creates
+  an invite, when a guest joins, and when a member opens a session.
+- **Playwright e2e (`bf85177`)**: added a third local-only test where a guest
+  joins, opens the session in a new page in the same browser context and keeps
+  the guest role, returns via the landing link, and re-opens the original
+  invite URL which redirects to `/s/{id}` without showing join or an error.
+  Existing accept and decline tests remain unchanged.
+- **Docs**: ADR 0006 addendum status is Accepted (Option 1) with accepted
+  implementation and cross-tab/shared-profile consequences (tabs in one browser
+  profile share one identity; use separate profiles or a private window for
+  host/guest demos). `LIMITATIONS.md` states this warning and the updated
+  storage behaviour.
+
+#### Mutation proofs (Phase 3b identity fix, 2026-12-21)
+
+| Mutation | Test(s) observed failing | Failure evidence |
+|---|---|---|
+| Remove the 24-hour `auth_time` cap comparison from `AuthManager.ensureLoaded` | `lib/auth/auth-manager.test.ts::AuthManager > clears a stored token older than the 24-hour auth_time cap and re-authenticates` | `1 failed | 12 passed`; stored old token was accepted (`expected ... to be null`) |
+| Remove `invite.claimed_by == current_user.id` and `session.guest_id == current_user.id` from the idempotent join check | `tests/test_sessions.py::test_join_repeat_still_rejects_another_user` | `1 failed, 1 passed`; outsider repeat got `200` instead of `400` (`assert 200 == 400`) |
+| Change the join page's existing-member `router.replace` to `router.push` | `components/join-view.test.tsx::JoinView > redirects an existing member to the session without calling join` | `1 failed | 4 passed`; `replace` was never called |
+
+All mutations were reverted and targeted tests passed again (`auth-manager` +
+`join-view`: **18 passed**; join session tests: **3 passed**).
+
+Final verification for this fix: API full suite **180 passed**, 1 warning
+(Starlette TestClient httpx deprecation), 39.46 s; ruff clean; mypy clean
+(33 source files); web **13 files / 111 tests passed**, lint and typecheck
+clean; `npm run contracts` regenerated no diff; local Playwright e2e **3 passed
+(10.5s)** — accept (1.3s), decline (1.0s), new-tab/reopen-invite (909ms).
+Files touched: `apps/web/lib/auth/{storage,auth-manager}{,.test}.ts`,
+`apps/web/components/{join-view,session-shell,session-view,return-to-session,
+host-new-view}{,.test}.tsx`, `apps/web/app/page.tsx`,
+`apps/web/e2e/session-flow.spec.ts`, `apps/api/app/api/sessions.py`,
+`apps/api/tests/test_sessions.py`, `docs/adr/0006-web-token-storage-and-security.md`,
+`LIMITATIONS.md`, `PROGRESS.md`.
+
 ### Files changed in Phase 3b
 
 - `apps/api/app/api/invites.py`, `apps/api/app/core/rate_limit.py`,
@@ -755,9 +826,11 @@ clean; `npm run contracts` regenerated no diff; Playwright **2 passed**.
 - `apps/web` is a preview foundation only: no map, route editor, or guest
   turn-by-turn navigation yet (Phase 3c/3d and later), and distance/duration
   are server estimates as documented in `LIMITATIONS.md`.
-- Browser auth tokens are kept in memory with a `sessionStorage` fallback
-  (ADR 0006); same-origin XSS can still read them, and a new tab starts a new
-  anonymous identity. CSP still allows `'unsafe-inline'` for Next hydration.
+- Browser auth tokens are kept in memory with a `localStorage` fallback capped
+  at 24 hours from `auth_time` (ADR 0006); same-origin XSS can still read them.
+  Two tabs/windows in one browser profile share one identity, so use separate
+  profiles or a private window for host/guest demos and manual tests. CSP still
+  allows `'unsafe-inline'` for Next hydration.
 - Web Docker standalone image verified locally with Podman: the image builds
   and serves `/`, `public/robots.txt`, and `.next/static` assets; `docker
   compose up` remains unverified (no Docker CLI).
@@ -770,6 +843,6 @@ clean; `npm run contracts` regenerated no diff; Playwright **2 passed**.
 
 ## Next actions
 
-Phase 3b is complete and verified (web foundation only; no map, route editor,
-or guest navigation). Wait for explicit user confirmation before starting
-Phase 3c/3d or Phase 4.
+Phase 3b (including the identity-persistence fix) is complete and verified
+(web foundation only; no map, route editor, or guest navigation). Wait for
+explicit user confirmation before starting Phase 3c/3d or Phase 4.

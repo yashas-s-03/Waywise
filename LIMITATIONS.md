@@ -227,10 +227,17 @@ The API image does not include a built `data/graph.npz`; non-test starts need
   navigation, or geometry rendering. The host enters origin/destination
   coordinates; distance/duration are server-computed estimates, not live
   traffic-aware navigation promises.
-- Anonymous auth tokens are held in memory with a `sessionStorage` reload
-  fallback (ADR 0006). Same-origin XSS can still read them; a new tab starts a
-  new anonymous identity; there is no server-side logout/revocation list
-  beyond the backend JWT expiry/refresh grace caps.
+- Anonymous auth tokens are held in memory with a `localStorage` reload/restart
+  fallback capped at 24 hours from `auth_time` (ADR 0006). Same-origin XSS can
+  still read them, and there is no server-side logout/revocation list beyond
+  the backend JWT expiry/refresh grace caps; "Leave session" clears local
+  storage only. **Two tabs or windows in one browser profile share one
+  anonymous identity** (and the same stored token and last-session pointer), so
+  host/guest demos and manual tests must use separate browser profiles or a
+  private window. Opening a host role and a guest invite in one profile
+  collides. Re-opening a claimed invite as an existing member redirects to
+  `/s/{id}` without calling join, and the landing page offers a "Return to
+  your session" link for the last valid session.
 - The client refreshes proactively ~5 minutes before expiry and retries once
   after a 401. Realtime updates use the in-memory single-process WebSocket hub;
   the client reconnects with backoff+jitter and resyncs via REST after gaps or

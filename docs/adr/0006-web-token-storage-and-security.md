@@ -15,16 +15,22 @@ script running on the same origin. The API is on a separate origin and uses
 ## Decision
 
 - **Token storage:** `AuthManager` keeps the bearer token in memory as the
-  primary copy. `sessionStorage` (`waywise.auth.token`) is a reload fallback
-  only; it is validated for `sub`/`exp` before use, malformed values are
-  cleared, and storage failures are ignored so memory remains authoritative.
-  `localStorage` is never used.
-- **Tradeoff:** both memory and `sessionStorage` are readable by same-origin
-  XSS. Memory alone would drop the session on every reload; `sessionStorage`
-  survives reloads within one tab but is not shared across tabs and is cleared
-  when the tab closes. This bounds persistence compared with `localStorage`,
-  which would keep tokens across restarts and tabs, but it does not eliminate
-  XSS risk.
+  primary copy. `localStorage` (`waywise.auth.token`) is a shared reload and
+  restart fallback; it is accepted only when `sub`/`exp`/`auth_time` are
+  present and `auth_time` is within the 24-hour cap (see the accepted addendum
+  below). Malformed or missing-claim entries and entries older than the cap are
+  cleared and replaced by a fresh anonymous identity; expired tokens are
+  refreshed when possible and cleared on refresh rejection. Storage failures
+  are ignored so memory remains authoritative. The last valid session id is
+  stored separately (`waywise.lastSessionId`) to offer a return link on the
+  landing page. (This section originally specified `sessionStorage`; the
+  accepted addendum supersedes that choice.)
+- **Tradeoff:** both memory and `localStorage` are readable by same-origin
+  XSS. Memory alone would drop the session on every reload; `localStorage`
+  survives reloads, new tabs, and browser restarts but exposes the token to
+  every tab in the browser profile until it expires or the 24-hour `auth_time`
+  cap is reached. The cap bounds client-side persistence, but it does not
+  eliminate XSS risk.
 - **Lifecycle:** the client authenticates anonymously on first use, refreshes
   proactively about 5 minutes before `exp`, and retries exactly once after a
   401 with a forced refresh. Tokens are never logged to the console.
@@ -48,9 +54,11 @@ script running on the same origin. The API is on a separate origin and uses
 
 ## Alternatives considered
 
-- **`localStorage`:** rejected. It persists tokens across browser restarts and
-  tabs, increasing the window and blast radius of token theft, while still not
-  protecting against same-origin XSS.
+- **`localStorage`:** originally rejected because it persists tokens across
+  browser restarts and tabs, increasing the window and blast radius of token
+  theft while still not protecting against same-origin XSS. Accepted later as
+  Option 1 in the addendum, with a 24-hour `auth_time` cap, cleanup on refresh
+  errors, and an explicit shared-profile warning.
 - **Memory only:** rejected as the sole mechanism because every reload would
   require a fresh anonymous identity, losing the host or guest role binding
   in the current session.
@@ -62,22 +70,62 @@ script running on the same origin. The API is on a separate origin and uses
 
 ## Consequences
 
-- Reloads in the same tab usually keep the identity; a new tab starts a new
-  anonymous user unless the user has another way to authenticate.
+- Reloads, new tabs, and browser restarts within the same browser profile keep
+  the identity until the 24-hour `auth_time` cap, logout via "Leave session",
+  or a refresh rejection. Tabs and windows in one profile share one anonymous
+  identity and one last-session pointer, so host/guest demos and manual tests
+  must use separate browser profiles or a private window rather than two tabs.
 - Same-origin XSS can still steal a token until it expires or the absolute
   auth cap (`JWT_AUTH_MAX_MINUTES`) is reached. Mitigations are CSP, no
-  third-party scripts, no secrets in the bundle, short token lifetimes, and
-  keeping tokens out of logs and URLs where possible.
+  third-party scripts, no secrets in the bundle, short token lifetimes, the
+  24-hour persisted-storage cap, and keeping tokens out of logs and URLs where
+  possible.
 - The join flow relies on replacing the history entry to remove the invite
   token; `Referrer-Policy: no-referrer` limits leakage to other origins while
-  the token is still in the URL.
+  the token is still in the URL. Re-opening a claimed invite as an existing
+  member redirects to the session without calling join.
 
 ## Addendum (2026-12-21): Identity persistence analysis
 
-- Status: Proposed; awaiting user decision. No token-storage behavior was
-  changed in this fix-up.
+- Status: Accepted (Option 1: `localStorage` fallback capped at 24 hours from
+  `auth_time`), implemented 2026-12-21.
 
-### Observed behavior
+### Accepted implementation and consequences
+
+- **Storage lifecycle:** memory remains the primary token copy;
+  `localStorage` (`waywise.auth.token`) is a fallback shared across tabs and
+  browser restarts. On load, a stored token is rejected and deleted when
+  `sub`/`exp` is missing, `auth_time` is missing, or `auth_time` is more than
+  24 hours old; the next request authenticates as a new anonymous user.
+- **Refresh cleanup:** stored tokens are deleted on refresh failures
+  `auth_max_exceeded`, `unknown_user`, and `invalid_signature` (and the
+  existing 401/expiry handling).
+- **Leave session:** the session shell exposes a visible "Leave session"
+  action that clears the stored token and last-session id and returns to `/`.
+  This is client-side only; the server-side token remains valid until its
+  `exp` / absolute auth cap because there is no revocation list.
+- **Last-session pointer:** `waywise.lastSessionId` is saved when a member
+  opens or joins a session. The landing page calls `GET /sessions/{id}` and
+  shows "Return to your session" on 200, clearing the pointer on 403/404.
+- **Cross-tab / shared-profile consequences:** every tab and window in the
+  same browser profile shares the same anonymous identity and last-session
+  pointer. Opening a host session and a guest invite in the same profile will
+  collide (the guest join sees the host identity, and role checks use the
+  shared token). Demos and manual tests must use separate browser profiles or
+  a private window; automated e2e uses separate browser contexts. Browser
+  restarts within 24 hours retain the identity; wiping site data or pressing
+  "Leave session" starts fresh. The token is readable by any same-origin
+  script in any tab for up to the 24-hour cap; CSP/no-third-party-scripts
+  remain the primary mitigations.
+- **Join idempotency:** `POST /sessions/{id}/join` by the same guest with the
+  same claimed invite returns the same 200 session body without adding another
+  audit event or re-claiming; other users still receive 400. The join page
+  checks membership first and uses `router.replace` to `/s/{id}` for existing
+  members, preserving invite-token removal from the URL/history.
+
+### Original analysis (before the decision)
+
+#### Observed behavior
 
 Method: temporary Playwright (Chromium 1.66.1) checks against the built web app
 and local API, using a fresh browser context per role, a persistent browser
@@ -110,7 +158,7 @@ Notes:
   claimed, and the public preview does not reveal claimed status. The host
   also has no recovery path for the anonymous identity.
 
-### Real security difference under same-origin XSS
+#### Real security difference under same-origin XSS
 
 Both `sessionStorage` and `localStorage` are readable and writable by any
 JavaScript running on the same origin. Under a same-origin XSS vulnerability
@@ -136,7 +184,7 @@ The differences are lifetime and blast radius, not XSS resistance:
   and token expiry is required; server-side access tokens remain valid until
   their own `exp`.
 
-### Options considered
+#### Options considered
 
 1. **`localStorage` with a 24-hour cap (recommended for the next phase):**
    keep memory as the primary copy and store the token plus a validated
@@ -160,11 +208,12 @@ The differences are lifetime and blast radius, not XSS resistance:
    restarts, and the guest cannot rejoin a claimed invite. Would need explicit
    UX warnings and still leaves broken recovery.
 
-### Recommendation
+#### Recommendation
 
-Adopt option 1 (`localStorage` fallback capped at 24 hours from `auth_time`)
-next, paired with the existing CSP/no-third-party-scripts posture and tests
-for malformed, expired, and over-cap entries and cross-tab storage sync.
-Option 2 is the stronger long-term answer for cross-device recovery and can
-be added later, but it is a larger backend/UI change and still relies on a
-bearer credential. No storage change is made until the user chooses an option.
+Option 1 (`localStorage` fallback capped at 24 hours from `auth_time`) was
+accepted and implemented on 2026-12-21, paired with the existing
+CSP/no-third-party-scripts posture and tests for malformed, expired, and
+over-cap entries, refresh-failure cleanup, and leave. Option 2 (resume code)
+remains the stronger long-term answer for cross-device recovery and can be
+added later, but it is a larger backend/UI change and still relies on a bearer
+credential.
