@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.core.config import settings
 
 PointKind = Literal["origin", "via", "destination"]
+PROPOSAL_NOTE_MAX_LENGTH = 280
 ProposalStatus = Literal[
     "pending", "accepted", "declined", "expired", "superseded", "withdrawn"
 ]
@@ -67,6 +68,9 @@ class ClosureResponse(BaseModel):
     id: str
     session_id: str
     edge_ids: list[str]
+    # Precision-6 polylines aligned with edge_ids, computed from the loaded
+    # graph at read time; empty when any edge is unavailable in that graph.
+    edge_polylines: list[str]
     label: str
     created_by: str
     created_at: datetime
@@ -87,7 +91,7 @@ class ProposalCreateRequest(BaseModel):
     via_points: list[Coordinate] = Field(default_factory=list)
     blocked_edge_ids: list[str] = Field(default_factory=list)
     use_closures: bool = True
-    note: str = Field(default="", max_length=280)
+    note: str = Field(default="", max_length=PROPOSAL_NOTE_MAX_LENGTH)
 
     @field_validator("via_points")
     @classmethod

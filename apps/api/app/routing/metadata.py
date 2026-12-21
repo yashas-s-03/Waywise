@@ -43,6 +43,22 @@ class GraphBuildMetadata(BaseModel):
     file_size_bytes: int | None = Field(default=None, gt=0)
 
 
+class GraphLimits(BaseModel):
+    """Public numeric limits exposed by ``GET /graph/info``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    route_max_via_points: int = Field(ge=0)
+    route_max_blocked_edges: int = Field(ge=0)
+    proposal_note_max_length: int = Field(ge=1)
+
+
+class GraphInfoResponse(GraphBuildMetadata):
+    """Metadata response plus runtime-configured public limits."""
+
+    limits: GraphLimits
+
+
 def file_sha256(path: str | Path) -> str:
     """Return the SHA-256 hex digest of a file, read in bounded chunks."""
     digest = hashlib.sha256()

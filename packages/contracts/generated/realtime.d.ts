@@ -47,6 +47,7 @@ export type ViaPoints = Coordinate[];
 export type CreatedAt1 = string;
 export type CreatedBy1 = string;
 export type EdgeIds1 = string[];
+export type EdgePolylines = string[];
 export type ExpiresAt1 = string | null;
 export type GraphSha1 = string;
 export type Id1 = string;
@@ -153,6 +154,7 @@ export interface ClosureResponse {
   created_at: CreatedAt1;
   created_by: CreatedBy1;
   edge_ids: EdgeIds1;
+  edge_polylines: EdgePolylines;
   expires_at: ExpiresAt1;
   graph_sha: GraphSha1;
   id: Id1;

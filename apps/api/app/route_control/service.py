@@ -9,6 +9,7 @@ returned to the caller to publish strictly after ``commit``.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -63,11 +64,14 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def closure_to_schema(closure: Closure) -> ClosureResponse:
+def closure_to_schema(
+    closure: Closure, edge_polylines: Sequence[str]
+) -> ClosureResponse:
     return ClosureResponse(
         id=str(closure.id),
         session_id=str(closure.session_id),
         edge_ids=list(closure.edge_ids),
+        edge_polylines=list(edge_polylines),
         label=closure.label,
         created_by=str(closure.created_by),
         created_at=closure.created_at,
@@ -75,6 +79,91 @@ def closure_to_schema(closure: Closure) -> ClosureResponse:
         removed_at=closure.removed_at,
         graph_sha=closure.graph_sha,
     )
+
+
+def _aligned_edge_polylines(
+    edge_ids: Sequence[str], polylines: dict[str, str]
+) -> list[str]:
+    """Return polylines aligned with ``edge_ids``, or ``[]`` if one is missing."""
+    aligned: list[str] = []
+    for edge_id in edge_ids:
+        polyline = polylines.get(edge_id)
+        if polyline is None:
+            return []
+        aligned.append(polyline)
+    return aligned
+
+
+async def _closure_schemas(
+    routing: RoutingService, closures: Sequence[Closure]
+) -> list[ClosureResponse]:
+    """Build closure responses with one batched geometry lookup for all rows."""
+    unique_edge_ids: list[str] = []
+    seen: set[str] = set()
+    for closure in closures:
+        for edge_id in closure.edge_ids:
+            if edge_id not in seen:
+                seen.add(edge_id)
+                unique_edge_ids.append(edge_id)
+    polylines: dict[str, str] = {}
+    if unique_edge_ids:
+        polylines = await routing.edge_polylines(
+            unique_edge_ids, deadline_s=settings.route_deadline_s
+        )
+    return [
+        closure_to_schema(
+            closure,
+            _aligned_edge_polylines(closure.edge_ids, polylines),
+        )
+        for closure in closures
+    ]
+
+
+async def resolve_blocked_edges(
+    db: AsyncSession,
+    *,
+    session_id: uuid.UUID,
+    explicit_blocked_edge_ids: Sequence[str],
+    use_closures: bool,
+) -> list[str]:
+    """Merge explicit blocks with active closure edges, dedupe, and enforce cap.
+
+    Shared by route preview and proposal creation so both compute the exact
+    same effective blocked edge list and validation error.
+    """
+    closure_edge_groups: list[list[str]] = []
+    if use_closures:
+        now_pre = _now()
+        closure_result = await db.execute(
+            select(Closure.edge_ids)
+            .where(
+                Closure.session_id == session_id,
+                Closure.removed_at.is_(None),
+                or_(Closure.expires_at.is_(None), Closure.expires_at > now_pre),
+            )
+            .order_by(Closure.created_at, Closure.id)
+        )
+        closure_edge_groups = list(closure_result.scalars().all())
+    # Release any dependency read transaction before awaiting routing work.
+    await db.rollback()
+
+    blocked: list[str] = []
+    seen: set[str] = set()
+    sources: list[str] = list(explicit_blocked_edge_ids)
+    for group in closure_edge_groups:
+        sources.extend(group)
+    for edge_id in sources:
+        if edge_id not in seen:
+            seen.add(edge_id)
+            blocked.append(edge_id)
+    max_blocked = settings.route_max_blocked_edges
+    if len(blocked) > max_blocked:
+        raise RouteControlError(
+            422,
+            "validation_error",
+            f"At most {max_blocked} blocked edges are allowed",
+        )
+    return blocked
 
 
 def proposal_to_schema(proposal: Proposal) -> ProposalResponse:
@@ -298,6 +387,9 @@ async def create_closure(
     expanded_ids = await routing.expand_edges(
         [payload.edge_id], deadline_s=settings.route_deadline_s
     )
+    polylines = await routing.edge_polylines(
+        expanded_ids, deadline_s=settings.route_deadline_s
+    )
     try:
         await _lock_active_session(db, session_id)
 
@@ -351,7 +443,9 @@ async def create_closure(
             "closure.create",
             {"session_id": str(session_id), "closure_id": str(closure.id)},
         )
-        schema = closure_to_schema(closure)
+        schema = closure_to_schema(
+            closure, _aligned_edge_polylines(closure.edge_ids, polylines)
+        )
         event = ClosureCreatedMessage(
             session_id=str(session_id), version=version, closure=schema
         )
@@ -363,7 +457,10 @@ async def create_closure(
 
 
 async def list_closures(
-    db: AsyncSession, session_id: uuid.UUID
+    db: AsyncSession,
+    *,
+    routing: RoutingService,
+    session_id: uuid.UUID,
 ) -> ClosureListResponse:
     now = _now()
     result = await db.execute(
@@ -375,17 +472,32 @@ async def list_closures(
         )
         .order_by(Closure.created_at, Closure.id)
     )
-    closures = [closure_to_schema(row) for row in result.scalars().all()]
+    rows = list(result.scalars().all())
+    closures = await _closure_schemas(routing, rows)
     return ClosureListResponse(closures=closures)
 
 
 async def remove_closure(
     db: AsyncSession,
     *,
+    routing: RoutingService,
     session_id: uuid.UUID,
     closure_id: uuid.UUID,
     actor_id: uuid.UUID,
 ) -> tuple[ClosureResponse, list[ServerEventMessage]]:
+    edge_ids = await db.scalar(
+        select(Closure.edge_ids).where(
+            Closure.id == closure_id,
+            Closure.session_id == session_id,
+        )
+    )
+    # Release the read transaction before awaiting routing geometry work.
+    await db.rollback()
+    polylines: dict[str, str] = {}
+    if edge_ids:
+        polylines = await routing.edge_polylines(
+            list(edge_ids), deadline_s=settings.route_deadline_s
+        )
     try:
         await _lock_active_session(db, session_id)
         now = _now()
@@ -428,7 +540,9 @@ async def remove_closure(
             "closure.remove",
             {"session_id": str(session_id), "closure_id": str(closure.id)},
         )
-        schema = closure_to_schema(closure)
+        schema = closure_to_schema(
+            closure, _aligned_edge_polylines(closure.edge_ids, polylines)
+        )
         event = ClosureRemovedMessage(
             session_id=str(session_id), version=version, closure=schema
         )
@@ -448,37 +562,12 @@ async def create_proposal(
     host_id: uuid.UUID,
     payload: ProposalCreateRequest,
 ) -> tuple[ProposalResponse, list[ServerEventMessage]]:
-    now_pre = _now()
-    closure_result = await db.execute(
-        select(Closure.edge_ids)
-        .where(
-            Closure.session_id == session_id,
-            Closure.removed_at.is_(None),
-            or_(Closure.expires_at.is_(None), Closure.expires_at > now_pre),
-        )
-        .order_by(Closure.created_at, Closure.id)
+    blocked = await resolve_blocked_edges(
+        db,
+        session_id=session_id,
+        explicit_blocked_edge_ids=payload.blocked_edge_ids,
+        use_closures=payload.use_closures,
     )
-    closure_edge_groups = list(closure_result.scalars().all())
-    # Release the read transaction before awaiting routing work.
-    await db.rollback()
-
-    blocked: list[str] = []
-    seen: set[str] = set()
-    sources: list[str] = list(payload.blocked_edge_ids)
-    if payload.use_closures:
-        for group in closure_edge_groups:
-            sources.extend(group)
-    for edge_id in sources:
-        if edge_id not in seen:
-            seen.add(edge_id)
-            blocked.append(edge_id)
-    max_blocked = settings.route_max_blocked_edges
-    if len(blocked) > max_blocked:
-        raise RouteControlError(
-            422,
-            "validation_error",
-            f"At most {max_blocked} blocked edges are allowed",
-        )
 
     outcome = await routing.route_preview(
         origin=(payload.origin.lat, payload.origin.lon),
@@ -897,7 +986,7 @@ async def update_auto_accept(
 
 
 async def build_snapshot(
-    db: AsyncSession, session_id: uuid.UUID
+    db: AsyncSession, *, routing: RoutingService, session_id: uuid.UUID
 ) -> tuple[SnapshotMessage, list[ServerEventMessage]]:
     expired, version = await _resolve_expired_pending(db, session_id)
     events = (
@@ -925,7 +1014,9 @@ async def build_snapshot(
         )
         .order_by(Closure.created_at, Closure.id)
     )
-    closures = [closure_to_schema(row) for row in closure_result.scalars().all()]
+    closures = await _closure_schemas(
+        routing, list(closure_result.scalars().all())
+    )
 
     pending_result = await db.execute(
         select(Proposal)

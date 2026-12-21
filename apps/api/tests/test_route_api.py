@@ -25,7 +25,7 @@ from app.routing.execution import (
     SnapTask,
     create_routing_service,
 )
-from app.routing.geo import decode_polyline
+from app.routing.geo import decode_polyline, encode_polyline
 from app.routing.graph import RoadGraph
 from app.routing.router import route
 from tests.helpers import seed_session
@@ -47,17 +47,31 @@ def _preview_body(
     *,
     via_points: list[tuple[float, float]] | None = None,
     blocked_edge_ids: list[str] | None = None,
+    use_closures: bool | None = None,
 ) -> dict[str, Any]:
     origin = origin if origin is not None else fixture_node_coords(0, 0)
     destination = (
         destination if destination is not None else fixture_node_coords(0, 2)
     )
-    return {
+    body: dict[str, Any] = {
         "origin": _coord(origin),
         "destination": _coord(destination),
         "via_points": [_coord(point) for point in (via_points or [])],
         "blocked_edge_ids": blocked_edge_ids or [],
     }
+    if use_closures is not None:
+        body["use_closures"] = use_closures
+    return body
+
+
+def _create_closure(client, session_id: str, host, edge_id: str) -> dict[str, Any]:
+    response = client.post(
+        f"/sessions/{session_id}/closures",
+        headers=host["headers"],
+        json={"edge_id": edge_id, "label": "closed"},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 def test_settings_default_graph_paths() -> None:
@@ -168,6 +182,127 @@ def test_route_preview_blocked_edge_is_avoided(client, pg, host) -> None:
     assert data["polyline"]
     assert data["distance_m"] > 0
     assert data["duration_s"] > 0
+
+
+def test_route_preview_matches_proposal_result_with_active_closures(
+    client, pg, host
+) -> None:
+    session_id = seed_session(pg, host["id"], None)
+    graph = load_fixture_graph()
+    origin = fixture_node_coords(0, 0)
+    destination = fixture_node_coords(0, 4)
+    baseline = route(graph, origin, destination)
+    closed_id = baseline.edge_ids[1]
+    closure = _create_closure(client, session_id, host, closed_id)
+
+    # Omit use_closures to exercise the preview default of true.
+    body = _preview_body(origin, destination)
+    preview_response = client.post(
+        f"/sessions/{session_id}/route/preview",
+        headers=host["headers"],
+        json=body,
+    )
+    assert preview_response.status_code == 200, preview_response.text
+    preview = preview_response.json()
+
+    proposal_response = client.post(
+        f"/sessions/{session_id}/proposals",
+        headers=host["headers"],
+        json=body,
+    )
+    assert proposal_response.status_code == 200, proposal_response.text
+    result = proposal_response.json()["result"]
+
+    assert preview["polyline"] == result["polyline6"]
+    assert preview["edge_ids"] == result["edge_ids"]
+    assert preview["distance_m"] == result["distance_m"]
+    assert preview["duration_s"] == result["duration_s"]
+    assert set(closure["edge_ids"]).isdisjoint(preview["edge_ids"])
+    expected = route(
+        graph, origin, destination, blocked_edge_ids=closure["edge_ids"]
+    )
+    assert preview["polyline"] == expected.polyline
+    assert preview["edge_ids"] == list(expected.edge_ids)
+
+
+def test_route_preview_use_closures_false_ignores_active_closures(
+    client, pg, host
+) -> None:
+    session_id = seed_session(pg, host["id"], None)
+    graph = load_fixture_graph()
+    origin = fixture_node_coords(0, 0)
+    destination = fixture_node_coords(0, 4)
+    baseline = route(graph, origin, destination)
+    closed_id = baseline.edge_ids[1]
+    closure = _create_closure(client, session_id, host, closed_id)
+
+    body = _preview_body(origin, destination, use_closures=False)
+    preview_response = client.post(
+        f"/sessions/{session_id}/route/preview",
+        headers=host["headers"],
+        json=body,
+    )
+    assert preview_response.status_code == 200, preview_response.text
+    preview = preview_response.json()
+    assert preview["polyline"] == baseline.polyline
+    assert preview["edge_ids"] == list(baseline.edge_ids)
+    assert closed_id in preview["edge_ids"]
+    assert set(closure["edge_ids"]).intersection(preview["edge_ids"])
+
+    proposal_response = client.post(
+        f"/sessions/{session_id}/proposals",
+        headers=host["headers"],
+        json=body,
+    )
+    assert proposal_response.status_code == 200, proposal_response.text
+    result = proposal_response.json()["result"]
+    assert proposal_response.json()["blocked_edge_ids"] == []
+    assert preview["polyline"] == result["polyline6"]
+    assert preview["edge_ids"] == result["edge_ids"]
+
+
+def test_route_preview_and_proposal_share_blocked_union_cap_error(
+    client, pg, host, monkeypatch
+) -> None:
+    session_id = seed_session(pg, host["id"], None)
+    graph = load_fixture_graph()
+    first = _create_closure(client, session_id, host, graph.edge_id(2))
+    second = _create_closure(client, session_id, host, graph.edge_id(4))
+    active_edges = {*first["edge_ids"], *second["edge_ids"]}
+    cap = len(active_edges) - 1
+    monkeypatch.setattr(settings, "route_max_blocked_edges", cap)
+
+    body = _preview_body(use_closures=True)
+    preview = client.post(
+        f"/sessions/{session_id}/route/preview",
+        headers=host["headers"],
+        json=body,
+    )
+    proposal = client.post(
+        f"/sessions/{session_id}/proposals",
+        headers=host["headers"],
+        json=body,
+    )
+    expected_detail = {
+        "code": "validation_error",
+        "message": f"At most {cap} blocked edges are allowed",
+    }
+    for response in (preview, proposal):
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"] == expected_detail
+
+    # Excluding active closures lets both endpoints succeed under the cap.
+    allowed_body = _preview_body(use_closures=False)
+    assert client.post(
+        f"/sessions/{session_id}/route/preview",
+        headers=host["headers"],
+        json=allowed_body,
+    ).status_code == 200
+    assert client.post(
+        f"/sessions/{session_id}/proposals",
+        headers=host["headers"],
+        json=allowed_body,
+    ).status_code == 200
 
 
 def test_snap_returns_edge_geometry_and_reverse_ids(client, pg, host) -> None:
@@ -695,6 +830,18 @@ def test_process_pool_backend_expands_edges_and_preserves_unknown_edge_error() -
             with pytest.raises(UnknownEdgeError) as exc_info:
                 await service.expand_edges(["999999:1:2:0"], deadline_s=2.0)
             assert exc_info.value.code == "unknown_edge"
+
+            polylines = await service.edge_polylines(
+                [two_way, *expected_two_way, one_way, "999999:1:2:0"],
+                deadline_s=2.0,
+            )
+            expected_polylines = {
+                edge_id: encode_polyline(
+                    graph.edge_geometry(graph.edge_index(edge_id)), precision=6
+                )
+                for edge_id in (two_way, *expected_two_way, one_way)
+            }
+            assert polylines == expected_polylines
         finally:
             await service.stop()
 

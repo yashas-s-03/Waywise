@@ -81,8 +81,11 @@ def test_members_receive_events_for_committed_state_changes(
         assert _authenticate(guest_ws, guest["id"])["version"] == 1
 
         closure = _create_closure(client, session_id, host, edge_id)
+        assert len(closure["edge_polylines"]) == len(closure["edge_ids"])
+        assert all(closure["edge_polylines"])
         for ws in (host_ws, guest_ws):
             event = ws.receive_json()
+            assert event["closure"]["edge_polylines"] == closure["edge_polylines"]
             assert event == {
                 "type": "closure.created",
                 "session_id": session_id,
@@ -214,6 +217,8 @@ def test_connect_snapshot_contains_closures_proposals_and_settings(
     with client.websocket_connect(f"/ws/sessions/{session_id}") as guest_ws:
         snapshot = _authenticate(guest_ws, guest["id"])
 
+    assert snapshot["closures"][0]["edge_polylines"] == closure["edge_polylines"]
+    assert all(snapshot["closures"][0]["edge_polylines"])
     assert snapshot == {
         "type": "snapshot",
         "session_id": session_id,
@@ -226,6 +231,45 @@ def test_connect_snapshot_contains_closures_proposals_and_settings(
         "accepted_proposal": accepted,
         "settings": {"auto_accept_host_proposals": False},
     }
+
+
+def test_snapshot_batches_closure_geometry_and_tolerates_stale_edges(
+    client, pg, host, guest, monkeypatch
+) -> None:
+    session_id = seed_session(pg, host["id"], guest["id"])
+    graph = load_fixture_graph()
+    first = _create_closure(client, session_id, host, graph.edge_id(0))
+    second = _create_closure(client, session_id, host, graph.edge_id(4))
+
+    missing_edge = "999999:1:2:0"
+    stale_edge_ids = [second["edge_ids"][0], missing_edge]
+    pg.execute(
+        "UPDATE closures SET edge_ids = %s, graph_sha = %s WHERE id = %s",
+        (
+            json.dumps(stale_edge_ids),
+            "0" * 64,
+            uuid.UUID(second["id"]),
+        ),
+    )
+
+    routing = client.app.state.routing_service
+    original = routing.edge_polylines
+    calls: list[list[str]] = []
+
+    async def spy(edge_ids, *, deadline_s):
+        calls.append(list(edge_ids))
+        return await original(edge_ids, deadline_s=deadline_s)
+
+    monkeypatch.setattr(routing, "edge_polylines", spy)
+    with client.websocket_connect(f"/ws/sessions/{session_id}") as guest_ws:
+        snapshot = _authenticate(guest_ws, guest["id"])
+
+    assert len(calls) == 1
+    by_id = {item["id"]: item for item in snapshot["closures"]}
+    assert by_id[first["id"]]["edge_polylines"] == first["edge_polylines"]
+    assert by_id[second["id"]]["edge_polylines"] == []
+    expected_ids = list(dict.fromkeys([*first["edge_ids"], *stale_edge_ids]))
+    assert calls[0] == expected_ids
 
 
 def test_superseded_and_expired_changes_emit_proposal_updated(

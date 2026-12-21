@@ -76,6 +76,17 @@ All timestamps are ISO-8601 UTC strings. IDs are UUID strings. Coordinates are
 `{"lat": <float>, "lon": <float>}`. The examples below use illustrative IDs,
 coordinates, and geometry.
 
+Every `ClosureResponse` — REST create/list/delete, `closure.created` and
+`closure.removed` events, and the `snapshot` `closures` array — includes
+`edge_polylines`: precision-6 encoded polylines aligned one-to-one with
+`edge_ids`, computed from the loaded routing graph when the response is built
+and never stored in the database. Closures are resolved with one batched
+geometry lookup per response (not per closure), capped at 400 unique edge IDs
+(200 active closures × at most 2 directed edges). If any edge ID of a closure
+is absent from the loaded graph (for example after the graph SHA changed) or
+falls beyond the cap, that closure's `edge_polylines` is `[]` while the rest
+of the response still succeeds.
+
 ### `snapshot`
 
 Sent once after successful authentication. `closures` lists only active
@@ -96,6 +107,7 @@ current route), or `null`.
       "id": "44444444-4444-4444-8444-444444444444",
       "session_id": "11111111-1111-4111-8111-111111111111",
       "edge_ids": ["10001:1001:1002:0", "10001:1002:1001:0"],
+      "edge_polylines": ["_ijrW_~u~rC?o}@", "_ijrWo|w~rC?n}@"],
       "label": "Bridge out",
       "created_by": "22222222-2222-4222-8222-222222222222",
       "created_at": "2026-12-21T10:00:00Z",
@@ -195,8 +207,9 @@ current route), or `null`.
 ### `closure.created`
 
 Published after the host creates a closure. `edge_ids` contains the snapped
-directed edge and its reverse edges, expanded server-side; `expires_at` may be
-`null` for a closure without a time limit.
+directed edge and its reverse edges, expanded server-side; `edge_polylines`
+contains the aligned precision-6 geometry from the loaded graph; `expires_at`
+may be `null` for a closure without a time limit.
 
 ```json
 {
@@ -207,6 +220,7 @@ directed edge and its reverse edges, expanded server-side; `expires_at` may be
     "id": "44444444-4444-4444-8444-444444444444",
     "session_id": "11111111-1111-4111-8111-111111111111",
     "edge_ids": ["10001:1001:1002:0", "10001:1002:1001:0"],
+    "edge_polylines": ["_ijrW_~u~rC?o}@", "_ijrWo|w~rC?n}@"],
     "label": "Bridge out",
     "created_by": "22222222-2222-4222-8222-222222222222",
     "created_at": "2026-12-21T10:00:00Z",
@@ -220,7 +234,8 @@ directed edge and its reverse edges, expanded server-side; `expires_at` may be
 ### `closure.removed`
 
 Published after the host removes an active closure. The full closure is
-included with `removed_at` set; removed closures are never active again.
+included with `removed_at` set and read-time `edge_polylines`; removed closures
+are never active again.
 
 ```json
 {
@@ -231,6 +246,7 @@ included with `removed_at` set; removed closures are never active again.
     "id": "44444444-4444-4444-8444-444444444444",
     "session_id": "11111111-1111-4111-8111-111111111111",
     "edge_ids": ["10001:1001:1002:0", "10001:1002:1001:0"],
+    "edge_polylines": ["_ijrW_~u~rC?o}@", "_ijrWo|w~rC?n}@"],
     "label": "Bridge out",
     "created_by": "22222222-2222-4222-8222-222222222222",
     "created_at": "2026-12-21T10:00:00Z",

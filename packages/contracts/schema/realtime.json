@@ -93,6 +93,13 @@
           "title": "Edge Ids",
           "type": "array"
         },
+        "edge_polylines": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Edge Polylines",
+          "type": "array"
+        },
         "expires_at": {
           "anyOf": [
             {
@@ -138,6 +145,7 @@
         "id",
         "session_id",
         "edge_ids",
+        "edge_polylines",
         "label",
         "created_by",
         "created_at",

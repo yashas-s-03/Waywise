@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 
 from app.core.config import settings
+from app.routing.geo import decode_polyline, encode_polyline
 from app.routing.metadata import file_sha256
 from tests.helpers import seed_session
 from tests.routing_helpers import (
@@ -44,6 +46,29 @@ def _snap_edge(client, session_id: str, host, point: tuple[float, float]) -> dic
     return response.json()
 
 
+def _expected_edge_polylines(graph, edge_ids: list[str]) -> list[str]:
+    return [
+        encode_polyline(
+            graph.edge_geometry(graph.edge_index(edge_id)), precision=6
+        )
+        for edge_id in edge_ids
+    ]
+
+
+def _assert_edge_polylines_match(
+    graph, edge_ids: list[str], edge_polylines: list[str]
+) -> None:
+    assert len(edge_polylines) == len(edge_ids)
+    assert edge_polylines == _expected_edge_polylines(graph, edge_ids)
+    for edge_id, polyline in zip(edge_ids, edge_polylines, strict=True):
+        decoded = decode_polyline(polyline, precision=6)
+        geometry = graph.edge_geometry(graph.edge_index(edge_id))
+        assert len(decoded) == len(geometry)
+        for got, want in zip(decoded, geometry, strict=True):
+            assert got[0] == pytest.approx(want[0], abs=1e-6)
+            assert got[1] == pytest.approx(want[1], abs=1e-6)
+
+
 def test_create_closure_expands_snapped_edge_and_records_provenance(
     client, pg, host, guest
 ) -> None:
@@ -61,6 +86,10 @@ def test_create_closure_expands_snapped_edge_and_records_provenance(
     closure_id = uuid.UUID(data["id"])
     assert data["session_id"] == session_id
     assert data["edge_ids"] == [snap["edge_id"], *snap["reverse_edge_ids"]]
+    graph = load_fixture_graph()
+    _assert_edge_polylines_match(
+        graph, data["edge_ids"], data["edge_polylines"]
+    )
     assert data["label"] == "Bridge out"
     assert data["created_by"] == host["id"]
     assert data["created_at"]
@@ -110,7 +139,9 @@ def test_create_closure_one_way_edge_keeps_single_directed_edge(
         json=_closure_body(one_way),
     )
     assert response.status_code == 200, response.text
-    assert response.json()["edge_ids"] == [one_way]
+    data = response.json()
+    assert data["edge_ids"] == [one_way]
+    _assert_edge_polylines_match(graph, data["edge_ids"], data["edge_polylines"])
 
 
 @pytest.mark.parametrize(
@@ -179,6 +210,7 @@ def test_list_excludes_removed_and_expired_closures(client, pg, host, guest) -> 
     assert deleted.status_code == 200, deleted.text
     assert deleted.json()["removed_at"] is not None
     assert deleted.json()["edge_ids"] == removed["edge_ids"]
+    assert deleted.json()["edge_polylines"] == removed["edge_polylines"]
 
     pg.execute(
         "UPDATE closures SET expires_at = now() - interval '1 second' WHERE id = %s",
@@ -197,6 +229,84 @@ def test_list_excludes_removed_and_expired_closures(client, pg, host, guest) -> 
         )
         assert response.status_code == 409, response.text
         assert response.json()["detail"]["code"] == "invalid_transition"
+
+
+def test_list_closures_batches_geometry_and_tolerates_stale_edges(
+    client, pg, host, monkeypatch
+) -> None:
+    session_id = seed_session(pg, host["id"])
+    graph = load_fixture_graph()
+    first = client.post(
+        f"/sessions/{session_id}/closures",
+        headers=host["headers"],
+        json=_closure_body(graph.edge_id(0), label="first"),
+    ).json()
+    second = client.post(
+        f"/sessions/{session_id}/closures",
+        headers=host["headers"],
+        json=_closure_body(graph.edge_id(1), label="second"),
+    ).json()
+
+    missing_edge = "999999:1:2:0"
+    stale_edge_ids = [second["edge_ids"][0], missing_edge]
+    pg.execute(
+        "UPDATE closures SET edge_ids = %s, graph_sha = %s WHERE id = %s",
+        (
+            json.dumps(stale_edge_ids),
+            "0" * 64,
+            uuid.UUID(second["id"]),
+        ),
+    )
+
+    routing = client.app.state.routing_service
+    original = routing.edge_polylines
+    calls: list[list[str]] = []
+
+    async def spy(edge_ids, *, deadline_s):
+        calls.append(list(edge_ids))
+        return await original(edge_ids, deadline_s=deadline_s)
+
+    monkeypatch.setattr(routing, "edge_polylines", spy)
+
+    listed = client.get(f"/sessions/{session_id}/closures", headers=host["headers"])
+    assert listed.status_code == 200, listed.text
+    by_id = {item["id"]: item for item in listed.json()["closures"]}
+    assert by_id[first["id"]]["edge_polylines"] == first["edge_polylines"]
+    # One unknown edge invalidates only that closure's geometry, not the list.
+    assert by_id[second["id"]]["edge_polylines"] == []
+
+    assert len(calls) == 1
+    expected_ids = list(
+        dict.fromkeys([*first["edge_ids"], *stale_edge_ids])
+    )
+    assert calls[0] == expected_ids
+
+
+def test_closure_geometry_cap_truncates_like_missing_edges(
+    client, pg, host, monkeypatch
+) -> None:
+    import app.routing.execution as execution
+
+    assert execution.MAX_EDGE_GEOMETRY_IDS >= 2 * 200
+    session_id = seed_session(pg, host["id"])
+    graph = load_fixture_graph()
+    two_way = next(
+        graph.edge_id(idx)
+        for idx in range(graph.num_edges)
+        if graph.reverse_edge_ids(graph.edge_id(idx))
+    )
+    created = client.post(
+        f"/sessions/{session_id}/closures",
+        headers=host["headers"],
+        json=_closure_body(two_way),
+    ).json()
+    assert len(created["edge_ids"]) == 2
+    assert len(created["edge_polylines"]) == 2
+
+    monkeypatch.setattr(execution, "MAX_EDGE_GEOMETRY_IDS", 1)
+    listed = client.get(f"/sessions/{session_id}/closures", headers=host["headers"])
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["closures"][0]["edge_polylines"] == []
 
 
 def test_delete_closure_unknown_and_malformed_ids(client, pg, host) -> None:

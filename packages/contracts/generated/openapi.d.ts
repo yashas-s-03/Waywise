@@ -439,6 +439,8 @@ export interface components {
             created_by: string;
             /** Edge Ids */
             edge_ids: string[];
+            /** Edge Polylines */
+            edge_polylines: string[];
             /** Expires At */
             expires_at: string | null;
             /** Graph Sha */
@@ -470,8 +472,11 @@ export interface components {
         ErrorResponse: {
             detail: components["schemas"]["ErrorDetail"];
         };
-        /** GraphBuildMetadata */
-        GraphBuildMetadata: {
+        /**
+         * GraphInfoResponse
+         * @description Metadata response plus runtime-configured public limits.
+         */
+        GraphInfoResponse: {
             /**
              * Attribution
              * @default © OpenStreetMap contributors, ODbL
@@ -496,6 +501,7 @@ export interface components {
              * @default 1
              */
             format_version: number;
+            limits: components["schemas"]["GraphLimits"];
             /** Load Time S */
             load_time_s?: number | null;
             /** Nodes */
@@ -518,6 +524,18 @@ export interface components {
             rss_delta_mb?: number | null;
             /** Source */
             source: string;
+        };
+        /**
+         * GraphLimits
+         * @description Public numeric limits exposed by ``GET /graph/info``.
+         */
+        GraphLimits: {
+            /** Proposal Note Max Length */
+            proposal_note_max_length: number;
+            /** Route Max Blocked Edges */
+            route_max_blocked_edges: number;
+            /** Route Max Via Points */
+            route_max_via_points: number;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -655,6 +673,11 @@ export interface components {
             blocked_edge_ids?: string[];
             destination: components["schemas"]["Coordinate"];
             origin: components["schemas"]["Coordinate"];
+            /**
+             * Use Closures
+             * @default true
+             */
+            use_closures: boolean;
             /** Via Points */
             via_points?: components["schemas"]["Coordinate"][];
         };
@@ -824,7 +847,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GraphBuildMetadata"];
+                    "application/json": components["schemas"]["GraphInfoResponse"];
                 };
             };
             /** @description Graph metadata sidecar is missing or invalid */

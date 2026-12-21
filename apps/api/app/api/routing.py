@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import (
     ErrorResponse,
@@ -15,7 +16,9 @@ from app.api.errors import (
 from app.core.config import settings
 from app.core.deps import require_role
 from app.core.rate_limit import route_preview_rate_limiter, snap_rate_limiter
+from app.db import get_db
 from app.db.models import Session
+from app.route_control.service import RouteControlError, resolve_blocked_edges
 from app.routing.errors import RoutingError
 
 router = APIRouter()
@@ -31,6 +34,7 @@ class RoutePreviewRequest(BaseModel):
     destination: Coordinate
     via_points: list[Coordinate] = Field(default_factory=list)
     blocked_edge_ids: list[str] = Field(default_factory=list)
+    use_closures: bool = True
 
     @field_validator("via_points")
     @classmethod
@@ -102,6 +106,7 @@ async def preview_route(
     payload: RoutePreviewRequest,
     request: Request,
     session: Session = Depends(require_role("host")),
+    db: AsyncSession = Depends(get_db),
 ) -> RoutePreviewResponse:
     if not route_preview_rate_limiter.is_allowed(
         f"route_preview:{session.host_id}"
@@ -110,13 +115,25 @@ async def preview_route(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many route preview requests. Try again later.",
         )
+    try:
+        blocked_edge_ids = await resolve_blocked_edges(
+            db,
+            session_id=session.id,
+            explicit_blocked_edge_ids=payload.blocked_edge_ids,
+            use_closures=payload.use_closures,
+        )
+    except RouteControlError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
     service = get_routing_service(request)
     try:
         outcome = await service.route_preview(
             origin=(payload.origin.lat, payload.origin.lon),
             destination=(payload.destination.lat, payload.destination.lon),
             via_points=[(p.lat, p.lon) for p in payload.via_points],
-            blocked_edge_ids=payload.blocked_edge_ids,
+            blocked_edge_ids=blocked_edge_ids,
             deadline_s=settings.route_deadline_s,
         )
     except RoutingError as exc:

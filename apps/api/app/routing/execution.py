@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from app.routing.errors import RouteTimeoutError
+from app.routing.errors import RouteTimeoutError, UnknownEdgeError
 from app.routing.geo import encode_polyline
 from app.routing.graph import RoadGraph, SnapResult
 from app.routing.router import route
@@ -43,6 +43,11 @@ class SnapTask:
 
 @dataclass(frozen=True)
 class EdgeExpandTask:
+    edge_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class EdgeGeometryTask:
     edge_ids: tuple[str, ...]
 
 
@@ -132,6 +137,43 @@ def execute_expand_edges(
     return tuple(expanded)
 
 
+# Exact cap on unique edge ids whose geometry is resolved in one call. The
+# configurable active-closure maximum is 200 and each closure expands to at
+# most its forward and reverse directed edges (2 ids), so 400 covers every
+# valid set of active closures. Closures whose edges are unknown to the loaded
+# graph or fall beyond this cap receive an empty ``edge_polylines`` list.
+MAX_EDGE_GEOMETRY_IDS = 400
+
+
+def execute_edge_polylines(
+    graph: RoadGraph, task: EdgeGeometryTask
+) -> dict[str, str]:
+    """Encode precision-6 geometry for up to ``MAX_EDGE_GEOMETRY_IDS`` edges.
+
+    Unknown or malformed edge ids are skipped rather than raising, so a stale
+    closure from a previous graph build cannot break the whole response.
+    """
+    unique_ids: list[str] = []
+    seen: set[str] = set()
+    for edge_id in task.edge_ids:
+        if edge_id in seen:
+            continue
+        seen.add(edge_id)
+        unique_ids.append(edge_id)
+        if len(unique_ids) >= MAX_EDGE_GEOMETRY_IDS:
+            break
+    polylines: dict[str, str] = {}
+    for edge_id in unique_ids:
+        try:
+            edge_idx = graph.edge_index(edge_id)
+        except UnknownEdgeError:
+            continue
+        polylines[edge_id] = encode_polyline(
+            graph.edge_geometry(edge_idx), precision=6
+        )
+    return polylines
+
+
 def execute_snap(graph: RoadGraph, task: SnapTask) -> SnapOutcome:
     snap = graph.snap(task.lat, task.lon)
     edge_idx = graph.edge_index(snap.edge_id)
@@ -188,6 +230,10 @@ def worker_expand_edges(task: EdgeExpandTask) -> tuple[str, ...]:
     return execute_expand_edges(_require_worker_graph(), task)
 
 
+def worker_edge_polylines(task: EdgeGeometryTask) -> dict[str, str]:
+    return execute_edge_polylines(_require_worker_graph(), task)
+
+
 # ── Backends ────────────────────────────────────────────────────────────────
 
 
@@ -203,6 +249,10 @@ class RoutingBackend(Protocol):
     async def snap(self, task: SnapTask) -> SnapOutcome: ...
 
     async def expand_edges(self, task: EdgeExpandTask) -> tuple[str, ...]: ...
+
+    async def edge_polylines(
+        self, task: EdgeGeometryTask
+    ) -> dict[str, str]: ...
 
 
 class InProcessBackend:
@@ -240,6 +290,12 @@ class InProcessBackend:
     async def expand_edges(self, task: EdgeExpandTask) -> tuple[str, ...]:
         graph = self._require_graph()
         return await asyncio.to_thread(execute_expand_edges, graph, task)
+
+    async def edge_polylines(
+        self, task: EdgeGeometryTask
+    ) -> dict[str, str]:
+        graph = self._require_graph()
+        return await asyncio.to_thread(execute_edge_polylines, graph, task)
 
 
 class ProcessPoolBackend:
@@ -308,6 +364,13 @@ class ProcessPoolBackend:
         pool = self._require_pool()
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(pool, worker_expand_edges, task)
+
+    async def edge_polylines(
+        self, task: EdgeGeometryTask
+    ) -> dict[str, str]:
+        pool = self._require_pool()
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(pool, worker_edge_polylines, task)
 
 
 class RoutingService:
@@ -380,6 +443,16 @@ class RoutingService:
         await self._acquire_slot(deadline_s)
         try:
             return await self._backend.expand_edges(task)
+        finally:
+            self._semaphore.release()
+
+    async def edge_polylines(
+        self, edge_ids: Sequence[str], *, deadline_s: float
+    ) -> dict[str, str]:
+        task = EdgeGeometryTask(edge_ids=tuple(edge_ids))
+        await self._acquire_slot(deadline_s)
+        try:
+            return await self._backend.edge_polylines(task)
         finally:
             self._semaphore.release()
 

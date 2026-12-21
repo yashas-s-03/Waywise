@@ -338,6 +338,7 @@ def test_authorization_matrix(
                 body = {
                     "origin": {"lat": origin[0], "lon": origin[1]},
                     "destination": {"lat": destination[0], "lon": destination[1]},
+                    "use_closures": True,
                 }
             elif url.endswith("/snap"):
                 body = {"lat": 12.9, "lon": 77.59}

@@ -32,6 +32,8 @@ from app.realtime_schemas import AuthMessage, GuestPositionMessage
 from app.route_control import service as route_control_service
 from app.route_control.schemas import ServerEventMessage
 from app.route_control.service import RouteControlError
+from app.routing.errors import RoutingError
+from app.routing.execution import RoutingService
 
 logger = logging.getLogger(__name__)
 
@@ -260,12 +262,27 @@ async def websocket_session(websocket: WebSocket, session_id: str) -> None:
             pass
         return
 
+    routing = getattr(websocket.app.state, "routing_service", None)
+    if not isinstance(routing, RoutingService):
+        await websocket.send_json(
+            {
+                "type": "error",
+                "code": "routing_unavailable",
+                "message": "Routing service is not ready",
+            }
+        )
+        try:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        return
+
     try:
         async with SessionLocal() as snapshot_db:
             snapshot, expired_events = await route_control_service.build_snapshot(
-                snapshot_db, session.id
+                snapshot_db, routing=routing, session_id=session.id
             )
-    except RouteControlError as exc:
+    except (RouteControlError, RoutingError) as exc:
         await websocket.send_json(
             {"type": "error", "code": exc.code, "message": str(exc)}
         )

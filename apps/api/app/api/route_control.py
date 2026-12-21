@@ -148,6 +148,7 @@ async def create_closure_endpoint(
     responses=ROUTE_CONTROL_ERROR_RESPONSES,
 )
 async def delete_closure_endpoint(
+    request: Request,
     closure_id: str = Path(...),
     session: Session = Depends(require_route_control_role("host")),
     db: AsyncSession = Depends(get_db),
@@ -160,13 +161,20 @@ async def delete_closure_endpoint(
         f"closure:{session_id}",
         "Too many closure requests. Try again later.",
     )
+    routing = get_routing_service(request)
     try:
         result, events = await service.remove_closure(
-            db, session_id=session_id, closure_id=cid, actor_id=actor_id
+            db,
+            routing=routing,
+            session_id=session_id,
+            closure_id=cid,
+            actor_id=actor_id,
         )
     except RouteControlError as exc:
         await _raise_service_error(exc)
         raise AssertionError("unreachable")  # pragma: no cover
+    except RoutingError as exc:
+        raise routing_http_exception(exc) from exc
     await publish_events(events)
     return result
 
@@ -177,15 +185,21 @@ async def delete_closure_endpoint(
     responses=ROUTE_CONTROL_ERROR_RESPONSES,
 )
 async def list_closures_endpoint(
+    request: Request,
     session: Session = Depends(require_route_control_role("member")),
     db: AsyncSession = Depends(get_db),
 ) -> ClosureListResponse:
     session_id = session.id
+    routing = get_routing_service(request)
     try:
-        return await service.list_closures(db, session_id)
+        return await service.list_closures(
+            db, routing=routing, session_id=session_id
+        )
     except RouteControlError as exc:
         await _raise_service_error(exc)
         raise AssertionError("unreachable")  # pragma: no cover
+    except RoutingError as exc:
+        raise routing_http_exception(exc) from exc
 
 
 @router.post(

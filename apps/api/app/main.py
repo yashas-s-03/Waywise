@@ -15,7 +15,13 @@ from app.core.config import settings
 from app.core.logging import RequestIdMiddleware, setup_logging
 from app.core.rate_limit import auth_rate_limiter, client_ip_from_request
 from app.routing.execution import create_routing_service
-from app.routing.metadata import GraphBuildMetadata, load_graph_metadata, load_graph_sha
+from app.route_control.schemas import PROPOSAL_NOTE_MAX_LENGTH
+from app.routing.metadata import (
+    GraphInfoResponse,
+    GraphLimits,
+    load_graph_metadata,
+    load_graph_sha,
+)
 
 setup_logging()
 
@@ -66,14 +72,14 @@ def create_app() -> FastAPI:
 
     @app.get(
         "/graph/info",
-        response_model=GraphBuildMetadata,
+        response_model=GraphInfoResponse,
         responses={
             status.HTTP_404_NOT_FOUND: {
                 "description": "Graph metadata sidecar is missing or invalid"
             }
         },
     )
-    async def graph_info() -> GraphBuildMetadata:
+    async def graph_info() -> GraphInfoResponse:
         metadata = load_graph_metadata(settings.graph_path)
         if metadata is None:
             raise HTTPException(
@@ -83,7 +89,14 @@ def create_app() -> FastAPI:
                     "message": "Graph metadata is not available for the configured graph",
                 },
             )
-        return metadata
+        return GraphInfoResponse(
+            **metadata.model_dump(),
+            limits=GraphLimits(
+                route_max_via_points=settings.route_max_via_points,
+                route_max_blocked_edges=settings.route_max_blocked_edges,
+                proposal_note_max_length=PROPOSAL_NOTE_MAX_LENGTH,
+            ),
+        )
 
     # Auth rate limiting: per client IP, honoring trusted proxies via
     # X-Forwarded-For. Protects /auth/anonymous from brute-force abuse.

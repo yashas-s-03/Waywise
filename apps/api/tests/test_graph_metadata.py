@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import settings
 from app.main import create_app
+from app.route_control.schemas import PROPOSAL_NOTE_MAX_LENGTH
 from app.routing.metadata import (
     OSM_ATTRIBUTION,
     GraphBuildMetadata,
@@ -64,7 +65,38 @@ def test_fixture_metadata_matches_fixture_graph(client) -> None:
     assert data["one_way_share"] == pytest.approx(1 / 227)
     assert data["request_kind"] == "fixture"
     assert data["file_size_bytes"] == FIXTURE_PATH.stat().st_size
+    assert set(data["limits"]) == {
+        "route_max_via_points",
+        "route_max_blocked_edges",
+        "proposal_note_max_length",
+    }
+    assert data["limits"] == {
+        "route_max_via_points": settings.route_max_via_points,
+        "route_max_blocked_edges": settings.route_max_blocked_edges,
+        "proposal_note_max_length": 280,
+    }
     assert metadata_path_for(FIXTURE_PATH).is_file()
+
+
+def test_graph_info_limits_are_read_from_server_config(
+    client, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "route_max_via_points", 7)
+    monkeypatch.setattr(settings, "route_max_blocked_edges", 42)
+    response = client.get("/graph/info")
+    assert response.status_code == 200, response.text
+    limits = response.json()["limits"]
+    assert set(limits) == {
+        "route_max_via_points",
+        "route_max_blocked_edges",
+        "proposal_note_max_length",
+    }
+    assert limits == {
+        "route_max_via_points": 7,
+        "route_max_blocked_edges": 42,
+        "proposal_note_max_length": PROPOSAL_NOTE_MAX_LENGTH,
+    }
+    assert PROPOSAL_NOTE_MAX_LENGTH == 280
 
 
 def test_metadata_roundtrip_and_invalid_sidecar(tmp_path: Path) -> None:
@@ -115,14 +147,28 @@ def test_graph_info_404_without_sidecar_and_custom_sidecar(
         assert data["bbox"] == metadata.bbox
         assert data["nodes"] == 10
         assert data["directed_edges"] == 20
+        assert data["limits"]["proposal_note_max_length"] == 280
 
 
 def test_graph_info_openapi_response_model(client) -> None:
     spec = client.get("/openapi.json").json()
-    assert "GraphBuildMetadata" in spec["components"]["schemas"]
+    schemas = spec["components"]["schemas"]
+    assert "GraphInfoResponse" in schemas
+    assert "GraphLimits" in schemas
+    info_schema = schemas["GraphInfoResponse"]
+    assert "limits" in info_schema["properties"]
+    assert "limits" in info_schema["required"]
+    limits_schema = schemas["GraphLimits"]
+    assert set(limits_schema["properties"]) == {
+        "route_max_via_points",
+        "route_max_blocked_edges",
+        "proposal_note_max_length",
+    }
+    assert set(limits_schema["required"]) == set(limits_schema["properties"])
+    assert limits_schema.get("additionalProperties") is False
     operation = spec["paths"]["/graph/info"]["get"]
     success_schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
-    assert success_schema["$ref"] == "#/components/schemas/GraphBuildMetadata"
+    assert success_schema["$ref"] == "#/components/schemas/GraphInfoResponse"
     assert "404" in operation["responses"]
     assert "security" not in operation or not operation["security"]
 

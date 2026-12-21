@@ -101,6 +101,13 @@
             "title": "Edge Ids",
             "type": "array"
           },
+          "edge_polylines": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Edge Polylines",
+            "type": "array"
+          },
           "expires_at": {
             "anyOf": [
               {
@@ -146,6 +153,7 @@
           "id",
           "session_id",
           "edge_ids",
+          "edge_polylines",
           "label",
           "created_by",
           "created_at",
@@ -208,7 +216,8 @@
         "title": "ErrorResponse",
         "type": "object"
       },
-      "GraphBuildMetadata": {
+      "GraphInfoResponse": {
+        "description": "Metadata response plus runtime-configured public limits.",
         "properties": {
           "attribution": {
             "default": "\u00a9 OpenStreetMap contributors, ODbL",
@@ -283,6 +292,9 @@
             "default": 1,
             "title": "Format Version",
             "type": "integer"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/GraphLimits"
           },
           "load_time_s": {
             "anyOf": [
@@ -413,9 +425,38 @@
           "bbox",
           "nodes",
           "directed_edges",
-          "one_way_share"
+          "one_way_share",
+          "limits"
         ],
-        "title": "GraphBuildMetadata",
+        "title": "GraphInfoResponse",
+        "type": "object"
+      },
+      "GraphLimits": {
+        "additionalProperties": false,
+        "description": "Public numeric limits exposed by ``GET /graph/info``.",
+        "properties": {
+          "proposal_note_max_length": {
+            "minimum": 1.0,
+            "title": "Proposal Note Max Length",
+            "type": "integer"
+          },
+          "route_max_blocked_edges": {
+            "minimum": 0.0,
+            "title": "Route Max Blocked Edges",
+            "type": "integer"
+          },
+          "route_max_via_points": {
+            "minimum": 0.0,
+            "title": "Route Max Via Points",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "route_max_via_points",
+          "route_max_blocked_edges",
+          "proposal_note_max_length"
+        ],
+        "title": "GraphLimits",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -801,6 +842,11 @@
           "origin": {
             "$ref": "#/components/schemas/Coordinate"
           },
+          "use_closures": {
+            "default": true,
+            "title": "Use Closures",
+            "type": "boolean"
+          },
           "via_points": {
             "items": {
               "$ref": "#/components/schemas/Coordinate"
@@ -1174,7 +1220,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GraphBuildMetadata"
+                  "$ref": "#/components/schemas/GraphInfoResponse"
                 }
               }
             },
