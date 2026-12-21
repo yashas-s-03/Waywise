@@ -29,4 +29,7 @@ data/
 .coverage
 .venv/
 .vscode/
+*.tsbuildinfo
+playwright-report/
+test-results/
 agents.md
