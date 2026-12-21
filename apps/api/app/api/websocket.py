@@ -23,12 +23,12 @@ from typing import Any
 import jwt as pyjwt
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from fastapi.exceptions import HTTPException
-from pydantic import BaseModel
 
 from app.core.security import decode_token
 from app.db.engine import SessionLocal
 from app.db.models import Session as DbSession
 from app.db.models import User as DbUser
+from app.realtime_schemas import AuthMessage, GuestPositionMessage
 from app.route_control import service as route_control_service
 from app.route_control.schemas import ServerEventMessage
 from app.route_control.service import RouteControlError
@@ -90,33 +90,8 @@ async def publish_events(events: Iterable[ServerEventMessage]) -> None:
         await hub.publish(event.session_id, event.model_dump(mode="json"))
 
 
-# ── Pydantic message models ───────────────────────────────────────────────
-
-
-class ErrorMessage(BaseModel):
-    type: str = "error"
-    code: str
-    message: str
-
-
-class PingMessage(BaseModel):
-    type: str = "ping"
-
-
-class PongMessage(BaseModel):
-    type: str = "pong"
-
-
-class AuthMessage(BaseModel):
-    type: str = "auth"
-    token: str
-
-
-class GuestPositionMessage(BaseModel):
-    type: str = "guest_position"
-    lat: float
-    lng: float
-    version: int
+# Realtime message schemas live in app.realtime_schemas so the same models can
+# be exported as JSON Schema contracts without importing this API module.
 
 
 # ── Client state ──────────────────────────────────────────────────────────

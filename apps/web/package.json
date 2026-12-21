@@ -8,7 +8,9 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "test": "vitest run"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "contracts": "node scripts/contracts.mjs"
   },
   "dependencies": {
     "next": "16.5.3",
@@ -23,6 +25,8 @@
     "@types/react-dom": "19.3.0",
     "eslint": "10.17.0",
     "globals": "17.15.0",
+    "json-schema-to-typescript": "16.0.0",
+    "openapi-typescript": "7.13.0",
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3",
     "typescript-eslint": "8.76.0",

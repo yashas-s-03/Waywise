@@ -1,0 +1,718 @@
+{
+  "$defs": {
+    "AuthMessage": {
+      "properties": {
+        "token": {
+          "title": "Token",
+          "type": "string"
+        },
+        "type": {
+          "const": "auth",
+          "default": "auth",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "title": "AuthMessage",
+      "type": "object"
+    },
+    "ClosureCreatedMessage": {
+      "properties": {
+        "closure": {
+          "$ref": "#/$defs/ClosureResponse"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "closure.created",
+          "default": "closure.created",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "version",
+        "closure"
+      ],
+      "title": "ClosureCreatedMessage",
+      "type": "object"
+    },
+    "ClosureRemovedMessage": {
+      "properties": {
+        "closure": {
+          "$ref": "#/$defs/ClosureResponse"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "closure.removed",
+          "default": "closure.removed",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "version",
+        "closure"
+      ],
+      "title": "ClosureRemovedMessage",
+      "type": "object"
+    },
+    "ClosureResponse": {
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "created_by": {
+          "title": "Created By",
+          "type": "string"
+        },
+        "edge_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Edge Ids",
+          "type": "array"
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Expires At"
+        },
+        "graph_sha": {
+          "title": "Graph Sha",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "removed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Removed At"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "session_id",
+        "edge_ids",
+        "label",
+        "created_by",
+        "created_at",
+        "expires_at",
+        "removed_at",
+        "graph_sha"
+      ],
+      "title": "ClosureResponse",
+      "type": "object"
+    },
+    "Coordinate": {
+      "properties": {
+        "lat": {
+          "maximum": 90.0,
+          "minimum": -90.0,
+          "title": "Lat",
+          "type": "number"
+        },
+        "lon": {
+          "maximum": 180.0,
+          "minimum": -180.0,
+          "title": "Lon",
+          "type": "number"
+        }
+      },
+      "required": [
+        "lat",
+        "lon"
+      ],
+      "title": "Coordinate",
+      "type": "object"
+    },
+    "ErrorMessage": {
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "type": {
+          "const": "error",
+          "default": "error",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorMessage",
+      "type": "object"
+    },
+    "GuestPositionMessage": {
+      "description": "Client -> server guest position update.",
+      "properties": {
+        "lat": {
+          "title": "Lat",
+          "type": "number"
+        },
+        "lng": {
+          "title": "Lng",
+          "type": "number"
+        },
+        "type": {
+          "const": "guest_position",
+          "default": "guest_position",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "lat",
+        "lng",
+        "version"
+      ],
+      "title": "GuestPositionMessage",
+      "type": "object"
+    },
+    "GuestPositionServerMessage": {
+      "description": "Server -> client fan-out of a guest position update.",
+      "properties": {
+        "guest_id": {
+          "title": "Guest Id",
+          "type": "string"
+        },
+        "lat": {
+          "title": "Lat",
+          "type": "number"
+        },
+        "lng": {
+          "title": "Lng",
+          "type": "number"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "guest_position",
+          "default": "guest_position",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "lat",
+        "lng",
+        "version",
+        "guest_id"
+      ],
+      "title": "GuestPositionServerMessage",
+      "type": "object"
+    },
+    "PingMessage": {
+      "properties": {
+        "type": {
+          "const": "ping",
+          "default": "ping",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "title": "PingMessage",
+      "type": "object"
+    },
+    "PongMessage": {
+      "properties": {
+        "type": {
+          "const": "pong",
+          "default": "pong",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "title": "PongMessage",
+      "type": "object"
+    },
+    "ProposalCreatedMessage": {
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/ProposalResponse"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "proposal.created",
+          "default": "proposal.created",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "version",
+        "proposal"
+      ],
+      "title": "ProposalCreatedMessage",
+      "type": "object"
+    },
+    "ProposalResponse": {
+      "properties": {
+        "auto_accepted": {
+          "title": "Auto Accepted",
+          "type": "boolean"
+        },
+        "blocked_edge_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Blocked Edge Ids",
+          "type": "array"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "created_by": {
+          "title": "Created By",
+          "type": "string"
+        },
+        "decided_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Decided At"
+        },
+        "decided_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Decided By"
+        },
+        "destination": {
+          "$ref": "#/$defs/Coordinate"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "graph_sha": {
+          "title": "Graph Sha",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "note": {
+          "title": "Note",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/Coordinate"
+        },
+        "result": {
+          "$ref": "#/$defs/ProposalResult"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "accepted",
+            "declined",
+            "expired",
+            "superseded",
+            "withdrawn"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "via_points": {
+          "items": {
+            "$ref": "#/$defs/Coordinate"
+          },
+          "title": "Via Points",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "session_id",
+        "seq",
+        "created_by",
+        "origin",
+        "destination",
+        "via_points",
+        "blocked_edge_ids",
+        "result",
+        "note",
+        "status",
+        "auto_accepted",
+        "created_at",
+        "expires_at",
+        "decided_at",
+        "decided_by",
+        "graph_sha"
+      ],
+      "title": "ProposalResponse",
+      "type": "object"
+    },
+    "ProposalResult": {
+      "properties": {
+        "distance_m": {
+          "title": "Distance M",
+          "type": "number"
+        },
+        "duration_s": {
+          "title": "Duration S",
+          "type": "number"
+        },
+        "edge_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Edge Ids",
+          "type": "array"
+        },
+        "polyline6": {
+          "title": "Polyline6",
+          "type": "string"
+        },
+        "snapped_via": {
+          "items": {
+            "$ref": "#/$defs/SnappedViaResult"
+          },
+          "title": "Snapped Via",
+          "type": "array"
+        }
+      },
+      "required": [
+        "polyline6",
+        "edge_ids",
+        "distance_m",
+        "duration_s",
+        "snapped_via"
+      ],
+      "title": "ProposalResult",
+      "type": "object"
+    },
+    "ProposalUpdatedMessage": {
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/ProposalResponse"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "proposal.updated",
+          "default": "proposal.updated",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "version",
+        "proposal"
+      ],
+      "title": "ProposalUpdatedMessage",
+      "type": "object"
+    },
+    "SessionSettingsResponse": {
+      "properties": {
+        "auto_accept_host_proposals": {
+          "title": "Auto Accept Host Proposals",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "auto_accept_host_proposals"
+      ],
+      "title": "SessionSettingsResponse",
+      "type": "object"
+    },
+    "SettingsUpdatedMessage": {
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "settings": {
+          "$ref": "#/$defs/SessionSettingsResponse"
+        },
+        "type": {
+          "const": "settings.updated",
+          "default": "settings.updated",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "version",
+        "settings"
+      ],
+      "title": "SettingsUpdatedMessage",
+      "type": "object"
+    },
+    "SnappedViaResult": {
+      "properties": {
+        "edge_distance_m": {
+          "title": "Edge Distance M",
+          "type": "number"
+        },
+        "edge_id": {
+          "title": "Edge Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "origin",
+            "via",
+            "destination"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "node_distance_m": {
+          "title": "Node Distance M",
+          "type": "number"
+        },
+        "node_id": {
+          "title": "Node Id",
+          "type": "integer"
+        },
+        "via_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Via Index"
+        }
+      },
+      "required": [
+        "kind",
+        "via_index",
+        "edge_id",
+        "node_id",
+        "edge_distance_m",
+        "node_distance_m"
+      ],
+      "title": "SnappedViaResult",
+      "type": "object"
+    },
+    "SnapshotMessage": {
+      "properties": {
+        "accepted_proposal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProposalResponse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "closures": {
+          "items": {
+            "$ref": "#/$defs/ClosureResponse"
+          },
+          "title": "Closures",
+          "type": "array"
+        },
+        "guest_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Guest Id"
+        },
+        "host_id": {
+          "title": "Host Id",
+          "type": "string"
+        },
+        "pending_proposal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProposalResponse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "settings": {
+          "$ref": "#/$defs/SessionSettingsResponse"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        },
+        "type": {
+          "const": "snapshot",
+          "default": "snapshot",
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "status",
+        "version",
+        "host_id",
+        "settings"
+      ],
+      "title": "SnapshotMessage",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/SnapshotMessage"
+    },
+    {
+      "$ref": "#/$defs/ClosureCreatedMessage"
+    },
+    {
+      "$ref": "#/$defs/ClosureRemovedMessage"
+    },
+    {
+      "$ref": "#/$defs/ProposalCreatedMessage"
+    },
+    {
+      "$ref": "#/$defs/ProposalUpdatedMessage"
+    },
+    {
+      "$ref": "#/$defs/SettingsUpdatedMessage"
+    },
+    {
+      "$ref": "#/$defs/AuthMessage"
+    },
+    {
+      "$ref": "#/$defs/PingMessage"
+    },
+    {
+      "$ref": "#/$defs/PongMessage"
+    },
+    {
+      "$ref": "#/$defs/ErrorMessage"
+    },
+    {
+      "$ref": "#/$defs/GuestPositionMessage"
+    },
+    {
+      "$ref": "#/$defs/GuestPositionServerMessage"
+    }
+  ],
+  "title": "WaywiseRealtimeMessages"
+}

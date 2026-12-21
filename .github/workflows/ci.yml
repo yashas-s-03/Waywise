@@ -16,8 +16,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install -e ../api
       - run: npm ci
+      - run: npm run contracts
+      - run: |
+          if [ -n "$(git -C ../.. status --porcelain -- packages/contracts)" ]; then
+            git -C ../.. status --short -- packages/contracts
+            echo "Generated contracts are out of date. Run 'npm run contracts' in apps/web."
+            exit 1
+          fi
       - run: npm run lint
+      - run: npm run typecheck
       - run: npm run test
       - run: npm run build
 
