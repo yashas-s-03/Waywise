@@ -11,7 +11,6 @@ import { getWebClient } from "@/lib/web-client";
 
 import {
   SessionShell,
-  type ProposalFormInput,
   type SessionActionHandlers,
   type SessionRole,
 } from "./session-shell";
@@ -82,18 +81,37 @@ export function SessionView({ sessionId }: { sessionId: string }) {
         run((client) => client.api.declineProposal(sessionId, proposalId)),
       setAutoAccept: (enabled: boolean) =>
         run((client) => client.api.updateAutoAccept(sessionId, enabled)),
-      createProposal: (input: ProposalFormInput) =>
-        run((client) =>
-          client.api.createProposal(sessionId, {
-            origin: input.origin,
-            destination: input.destination,
-            note: input.note,
-          }),
-        ),
       leaveSession: () => {
         const client = getWebClient();
         client.auth.leave();
         router.replace("/");
+      },
+      hostMap: {
+        getGraphInfo: () => getWebClient().api.getGraphInfo(),
+        previewRoute: (payload, signal) =>
+          getWebClient().api.previewRoute(sessionId, payload, { signal }),
+        snapPoint: (coordinate, signal) =>
+          getWebClient().api.snap(
+            sessionId,
+            { lat: coordinate.lat, lon: coordinate.lon },
+            { signal },
+          ),
+        createClosure: (payload) =>
+          run((client) => client.api.createClosure(sessionId, payload)),
+        deleteClosure: (closureId) =>
+          run((client) => client.api.deleteClosure(sessionId, closureId)),
+        sendProposal: (input) =>
+          run((client) =>
+            client.api.createProposal(sessionId, {
+              origin: input.origin,
+              destination: input.destination,
+              via_points: input.stops,
+              use_closures: true,
+              note: input.note,
+            }),
+          ),
+        withdrawProposal: (proposalId) =>
+          run((client) => client.api.withdrawProposal(sessionId, proposalId)),
       },
     };
   }, [sessionId, resync, router]);

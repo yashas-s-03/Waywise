@@ -139,6 +139,34 @@ describe("reduceRealtime", () => {
     expect(freshSnapshot.snapshot?.declinedProposal).toBeNull();
   });
 
+  it("clears pending proposals on expired and withdrawn updates", () => {
+    for (const status of ["expired", "withdrawn"] as const) {
+      const state = stateFromSnapshot(
+        makeSnapshot({
+          version: 3,
+          pending_proposal: makeProposal({ id: "proposal-1" }),
+        }),
+      );
+      const next = reduceRealtime(state, {
+        type: "event",
+        message: {
+          type: "proposal.updated",
+          session_id: SESSION,
+          version: 4,
+          proposal: makeProposal({
+            id: "proposal-1",
+            status,
+            decided_at: "2026-12-21T10:05:00Z",
+          }),
+        },
+      });
+      expect(next.snapshot?.pendingProposal).toBeNull();
+      expect(next.snapshot?.acceptedProposal).toBeNull();
+      expect(next.snapshot?.declinedProposal).toBeNull();
+      expect(next.version).toBe(4);
+    }
+  });
+
   it("ignores stale versions and treats duplicate events idempotently", () => {
     const closure = makeClosure({ id: "closure-1" });
     const state = stateFromSnapshot(makeSnapshot({ version: 4 }));

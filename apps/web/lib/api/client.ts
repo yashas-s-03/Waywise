@@ -9,6 +9,7 @@ import type {
   ClosureListResponse,
   ClosureResponse,
   Coordinate,
+  GraphInfoResponse,
   InviteCreate,
   InvitePublicResponse,
   InviteResponse,
@@ -259,18 +260,27 @@ export class ApiClient {
   previewRoute(
     sessionId: string,
     payload: RoutePreviewRequest,
+    options: { signal?: AbortSignal } = {},
   ): Promise<RoutePreviewResponse> {
     return this.request<RoutePreviewResponse>(
       `/sessions/${encodeURIComponent(sessionId)}/route/preview`,
-      { method: "POST", body: payload },
+      { method: "POST", body: payload, signal: options.signal },
     );
   }
 
-  snap(sessionId: string, payload: SnapRequest): Promise<SnapResponse> {
+  snap(
+    sessionId: string,
+    payload: SnapRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<SnapResponse> {
     return this.request<SnapResponse>(
       `/sessions/${encodeURIComponent(sessionId)}/snap`,
-      { method: "POST", body: payload },
+      { method: "POST", body: payload, signal: options.signal },
     );
+  }
+
+  getGraphInfo(): Promise<GraphInfoResponse> {
+    return this.publicRequest<GraphInfoResponse>("/graph/info");
   }
 }
 

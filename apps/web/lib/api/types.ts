@@ -21,6 +21,8 @@ export type RoutePreviewRequest = components["schemas"]["RoutePreviewRequest"];
 export type RoutePreviewResponse = components["schemas"]["RoutePreviewResponse"];
 export type SnapRequest = components["schemas"]["SnapRequest"];
 export type SnapResponse = components["schemas"]["SnapResponse"];
+export type GraphInfoResponse = components["schemas"]["GraphInfoResponse"];
+export type GraphLimits = components["schemas"]["GraphLimits"];
 
 /** Fields with backend defaults are optional at the call site. */
 export type ProposalCreateInput = Pick<

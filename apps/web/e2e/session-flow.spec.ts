@@ -5,9 +5,11 @@ test("host creates a session and the guest receives and accepts a live proposal"
 }) => {
   const hostContext = await browser.newContext({
     baseURL: "http://localhost:3000",
+    ignoreHTTPSErrors: true,
   });
   const guestContext = await browser.newContext({
     baseURL: "http://localhost:3000",
+    ignoreHTTPSErrors: true,
   });
   const hostPage = await hostContext.newPage();
   const guestPage = await guestContext.newPage();
@@ -146,9 +148,11 @@ test("guest declines a live proposal and the host sees it as declined", async ({
 }) => {
   const hostContext = await browser.newContext({
     baseURL: "http://localhost:3000",
+    ignoreHTTPSErrors: true,
   });
   const guestContext = await browser.newContext({
     baseURL: "http://localhost:3000",
+    ignoreHTTPSErrors: true,
   });
   const hostPage = await hostContext.newPage();
   const guestPage = await guestContext.newPage();
@@ -242,9 +246,11 @@ test("guest keeps the role in a new tab and reopening the old invite returns to 
 }) => {
   const hostContext = await browser.newContext({
     baseURL: "http://localhost:3000",
+    ignoreHTTPSErrors: true,
   });
   const guestContext = await browser.newContext({
     baseURL: "http://localhost:3000",
+    ignoreHTTPSErrors: true,
   });
   const hostPage = await hostContext.newPage();
   const guestPage = await guestContext.newPage();

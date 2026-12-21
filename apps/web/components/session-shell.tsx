@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState } from "react";
 
 import type { Coordinate } from "@/lib/api/types";
 import { userErrorMessage } from "@/lib/errors";
@@ -9,21 +9,19 @@ import type { ConnectionStatus } from "@/lib/realtime/connection";
 import type { RealtimeState } from "@/lib/realtime/reducer";
 
 import { ConnectionBanner } from "./connection-banner";
+import {
+  HostMapEditor,
+  type HostMapHandlers,
+} from "./map/host-map-editor";
 
 export type SessionRole = "host" | "guest";
-
-export interface ProposalFormInput {
-  origin: Coordinate;
-  destination: Coordinate;
-  note: string;
-}
 
 export interface SessionActionHandlers {
   acceptProposal: (proposalId: string) => Promise<void>;
   declineProposal: (proposalId: string) => Promise<void>;
   setAutoAccept: (enabled: boolean) => Promise<void>;
-  createProposal: (input: ProposalFormInput) => Promise<void>;
   leaveSession: () => void;
+  hostMap: HostMapHandlers;
 }
 
 export interface SessionShellProps {
@@ -41,12 +39,6 @@ function formatCoordinate(point: Coordinate): string {
   return `${point.lat.toFixed(4)}, ${point.lon.toFixed(4)}`;
 }
 
-function parseNumberStrict(raw: string): number | null {
-  if (raw.trim() === "") return null;
-  const value = Number(raw);
-  return Number.isFinite(value) ? value : null;
-}
-
 export function SessionShell({
   sessionId,
   role,
@@ -62,13 +54,6 @@ export function SessionShell({
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [autoPending, setAutoPending] = useState<boolean | null>(null);
-
-  const [originLat, setOriginLat] = useState("");
-  const [originLon, setOriginLon] = useState("");
-  const [destLat, setDestLat] = useState("");
-  const [destLon, setDestLon] = useState("");
-  const [note, setNote] = useState("");
-  const [formError, setFormError] = useState<string | null>(null);
 
   const handlersLocked = busy !== null || !isLive;
   const settings = snapshot?.settings;
@@ -124,51 +109,6 @@ export function SessionShell({
       setActionError(userErrorMessage(error));
     } finally {
       setAutoPending(null);
-      setBusy(null);
-    }
-  }
-
-  async function handleCreateProposal(
-    event: FormEvent<HTMLFormElement>,
-  ): Promise<void> {
-    event.preventDefault();
-    setFormError(null);
-    setActionError(null);
-    setNotice(null);
-
-    const latOrigin = parseNumberStrict(originLat);
-    const lonOrigin = parseNumberStrict(originLon);
-    const latDest = parseNumberStrict(destLat);
-    const lonDest = parseNumberStrict(destLon);
-
-    if (latOrigin === null || latOrigin < -90 || latOrigin > 90) {
-      setFormError("Enter an origin latitude between -90 and 90.");
-      return;
-    }
-    if (lonOrigin === null || lonOrigin < -180 || lonOrigin > 180) {
-      setFormError("Enter an origin longitude between -180 and 180.");
-      return;
-    }
-    if (latDest === null || latDest < -90 || latDest > 90) {
-      setFormError("Enter a destination latitude between -90 and 90.");
-      return;
-    }
-    if (lonDest === null || lonDest < -180 || lonDest > 180) {
-      setFormError("Enter a destination longitude between -180 and 180.");
-      return;
-    }
-
-    setBusy("proposal");
-    try {
-      await handlers.createProposal({
-        origin: { lat: latOrigin, lon: lonOrigin },
-        destination: { lat: latDest, lon: lonDest },
-        note: note.trim(),
-      });
-      setNotice("Proposal sent.");
-    } catch (error) {
-      setActionError(userErrorMessage(error));
-    } finally {
       setBusy(null);
     }
   }
@@ -256,6 +196,7 @@ export function SessionShell({
           ) : null}
 
           <div className="grid gap-6">
+            {role === "guest" ? (
             <section
               aria-labelledby="closures-heading"
               className="rounded-xl border border-slate-200 bg-white p-4"
@@ -287,6 +228,7 @@ export function SessionShell({
                 </ul>
               )}
             </section>
+            ) : null}
 
             <section
               aria-labelledby="pending-heading"
@@ -480,143 +422,15 @@ export function SessionShell({
             </section>
 
             {role === "host" ? (
-              <section
-                aria-labelledby="create-proposal-heading"
-                className="rounded-xl border border-slate-200 bg-white p-4"
-              >
-                <h2
-                  id="create-proposal-heading"
-                  className="text-lg font-semibold"
-                >
-                  Create proposal
-                </h2>
-                <p className="mt-1 text-sm text-slate-700">
-                  Enter the origin and destination coordinates. The server
-                  computes the route; the distance and duration shown are an
-                  estimate.
-                </p>
-                <form
-                  onSubmit={(event) => void handleCreateProposal(event)}
-                  className="mt-4 space-y-4"
-                >
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <label
-                        htmlFor="origin-lat"
-                        className="block text-sm font-medium"
-                      >
-                        Origin latitude
-                      </label>
-                      <input
-                        id="origin-lat"
-                        name="origin-lat"
-                        type="number"
-                        step="any"
-                        min={-90}
-                        max={90}
-                        inputMode="decimal"
-                        value={originLat}
-                        onChange={(event) => setOriginLat(event.target.value)}
-                        disabled={handlersLocked}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-base"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label
-                        htmlFor="origin-lon"
-                        className="block text-sm font-medium"
-                      >
-                        Origin longitude
-                      </label>
-                      <input
-                        id="origin-lon"
-                        name="origin-lon"
-                        type="number"
-                        step="any"
-                        min={-180}
-                        max={180}
-                        inputMode="decimal"
-                        value={originLon}
-                        onChange={(event) => setOriginLon(event.target.value)}
-                        disabled={handlersLocked}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-base"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label
-                        htmlFor="destination-lat"
-                        className="block text-sm font-medium"
-                      >
-                        Destination latitude
-                      </label>
-                      <input
-                        id="destination-lat"
-                        name="destination-lat"
-                        type="number"
-                        step="any"
-                        min={-90}
-                        max={90}
-                        inputMode="decimal"
-                        value={destLat}
-                        onChange={(event) => setDestLat(event.target.value)}
-                        disabled={handlersLocked}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-base"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label
-                        htmlFor="destination-lon"
-                        className="block text-sm font-medium"
-                      >
-                        Destination longitude
-                      </label>
-                      <input
-                        id="destination-lon"
-                        name="destination-lon"
-                        type="number"
-                        step="any"
-                        min={-180}
-                        max={180}
-                        inputMode="decimal"
-                        value={destLon}
-                        onChange={(event) => setDestLon(event.target.value)}
-                        disabled={handlersLocked}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-base"
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="proposal-note"
-                      className="block text-sm font-medium"
-                    >
-                      Note (optional)
-                    </label>
-                    <input
-                      id="proposal-note"
-                      name="proposal-note"
-                      type="text"
-                      maxLength={280}
-                      value={note}
-                      onChange={(event) => setNote(event.target.value)}
-                      disabled={handlersLocked}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-base"
-                    />
-                  </div>
-                  {formError ? (
-                    <p role="alert" className="text-sm text-red-800">
-                      {formError}
-                    </p>
-                  ) : null}
-                  <button
-                    type="submit"
-                    disabled={handlersLocked}
-                    className="rounded-lg bg-sky-700 px-4 py-2 font-medium text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    Create proposal
-                  </button>
-                </form>
-              </section>
+              <HostMapEditor
+                closures={closures}
+                pendingProposal={pendingProposal}
+                acceptedProposal={acceptedProposal}
+                guestId={snapshot.guestId}
+                connection={connection}
+                resyncRequired={state.resyncRequired}
+                handlers={handlers.hostMap}
+              />
             ) : null}
           </div>
         </>

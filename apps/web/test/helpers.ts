@@ -27,6 +27,7 @@ export function makeClosure(
     id: "closure-1",
     session_id: "session-1",
     edge_ids: ["e1"],
+    edge_polylines: [],
     label: "Bridge out",
     created_by: "host-1",
     created_at: "2026-12-21T10:00:00Z",

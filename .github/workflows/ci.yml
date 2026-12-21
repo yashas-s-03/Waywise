@@ -32,6 +32,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run test
       - run: npm run build
+        env:
+          NEXT_PUBLIC_TILE_URL: https://tiles.example.test/{z}/{x}/{y}.png
 
   api:
     name: API (lint, typecheck, tests)

@@ -16,13 +16,64 @@ import {
   type SessionShellProps,
 } from "./session-shell";
 
-function makeHandlers(): SessionActionHandlers {
+vi.mock("@/components/map/waywise-map", () => ({
+  WaywiseMap: () => <div data-testid="host-map" />,
+}));
+
+const graphInfo = {
+  attribution: "© OpenStreetMap contributors, ODbL",
+  bbox: [12.9, 77.59, 12.907, 77.598],
+  built_at: "2026-12-21T10:00:00Z",
+  directed_edges: 112,
+  format_version: 1,
+  limits: {
+    proposal_note_max_length: 280,
+    route_max_blocked_edges: 10,
+    route_max_via_points: 5,
+  },
+  nodes: 64,
+  one_way_share: 0,
+  source: "fixture",
+};
+
+function makeHandlers(): SessionActionHandlers & {
+  hostMap: {
+    getGraphInfo: ReturnType<typeof vi.fn>;
+    previewRoute: ReturnType<typeof vi.fn>;
+    snapPoint: ReturnType<typeof vi.fn>;
+    createClosure: ReturnType<typeof vi.fn>;
+    deleteClosure: ReturnType<typeof vi.fn>;
+    sendProposal: ReturnType<typeof vi.fn>;
+    withdrawProposal: ReturnType<typeof vi.fn>;
+  };
+} {
   return {
     acceptProposal: vi.fn().mockResolvedValue(undefined),
     declineProposal: vi.fn().mockResolvedValue(undefined),
     setAutoAccept: vi.fn().mockResolvedValue(undefined),
-    createProposal: vi.fn().mockResolvedValue(undefined),
     leaveSession: vi.fn(),
+    hostMap: {
+      getGraphInfo: vi.fn().mockResolvedValue(graphInfo),
+      previewRoute: vi.fn().mockResolvedValue({
+        distance_m: 432,
+        duration_s: 52.1,
+        edge_ids: ["e1", "e2"],
+        polyline: "",
+        snapped_via: [],
+      }),
+      snapPoint: vi.fn().mockResolvedValue({
+        edge_distance_m: 5,
+        edge_id: "e1",
+        edge_polyline: "",
+        node_distance_m: 2,
+        node_id: 1,
+        reverse_edge_ids: [],
+      }),
+      createClosure: vi.fn().mockResolvedValue(undefined),
+      deleteClosure: vi.fn().mockResolvedValue(undefined),
+      sendProposal: vi.fn().mockResolvedValue(undefined),
+      withdrawProposal: vi.fn().mockResolvedValue(undefined),
+    },
   };
 }
 
@@ -234,7 +285,11 @@ describe("SessionShell guest decisions", () => {
     expect(screen.getByText("You are the host")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Accept" })).not.toBeInTheDocument();
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Host map" })).toBeInTheDocument();
 
+    await waitFor(() => {
+      expect(screen.getByLabelText("Note (optional)")).toBeEnabled();
+    });
     await user.type(screen.getByLabelText("Origin latitude"), "12.9");
     await user.type(screen.getByLabelText("Origin longitude"), "77.59");
     await user.type(screen.getByLabelText("Destination latitude"), "12.902");
@@ -243,9 +298,10 @@ describe("SessionShell guest decisions", () => {
     await user.click(screen.getByRole("button", { name: "Create proposal" }));
 
     await waitFor(() => {
-      expect(handlers.createProposal).toHaveBeenCalledWith({
+      expect(handlers.hostMap.sendProposal).toHaveBeenCalledWith({
         origin: { lat: 12.9, lon: 77.59 },
         destination: { lat: 12.902, lon: 77.592 },
+        stops: [],
         note: "Ring road",
       });
     });

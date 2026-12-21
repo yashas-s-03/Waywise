@@ -56,6 +56,7 @@ function isClosureResponse(value: unknown): value is ClosureResponse {
     isString(value.id) &&
     isString(value.session_id) &&
     isStringArray(value.edge_ids) &&
+    isStringArray(value.edge_polylines) &&
     isString(value.label) &&
     isString(value.created_by) &&
     isString(value.created_at) &&
