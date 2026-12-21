@@ -230,10 +230,11 @@ The API image does not include a built `data/graph.npz`; non-test starts need
   existing keys.
 - The WebSocket `ConnectionHub` is the in-memory default from ADR 0002; no
   Redis pub/sub implementation is shipped.
-- Local tests require PostgreSQL on port 5433 (`waywise_test`); Docker CLI is
-  not installed in this environment, so `docker compose config/up` is
-  unverified. However, the API image builds and imports the app under
-  `python:3.14-slim` using podman.
+- Local tests require PostgreSQL on port 5433 (`waywise_test`); run
+  `scripts/test_db.sh` to start or reuse the `waywise-pg` container. Docker
+  CLI is not installed in this environment, so the script uses podman and
+  `docker compose config/up` remains unverified. The API image builds and
+  imports the app under `python:3.14-slim` using podman.
 - Python 3.14 is used throughout (3.14.10 local, 3.14.11 in the rebuilt
   image), because 3.12 is unavailable locally. This deviates from the earlier
   3.12 recommendation.

@@ -408,7 +408,7 @@ then the file was restored with `git checkout` and the suite re-verified.
 Environment: Linux, Python 3.14.10 in `apps/api/.venv`; local PostgreSQL 18.6
 test database on port 5433 (`waywise_test`) recreated as an ephemeral cluster
 in `/tmp/opencode/pgdata` after the environment restart (role `waywise_test`,
-password `waywise_test`; admin `postgres`/`postgres`). Tests seed/truncate
+password `waywise_test`). Tests seed/truncate
 tables and create/drop a throwaway migration DB. No test performs network
 access and no secrets are checked in.
 
@@ -465,7 +465,7 @@ test database on port 5433 (`waywise_test`), optional graph extra installed
 Environment: Linux, Python 3.14.10 in `apps/api/.venv`; local PostgreSQL 18.6
 test database on port 5433 (`waywise_test`) recreated as an ephemeral cluster
 in `/tmp/opencode/pgdata` after the environment restart (role `waywise_test`,
-password `waywise_test`; admin `postgres`/`postgres`). The real Bangalore graph
+password `waywise_test`). The real Bangalore graph
 was present in ignored `apps/api/data/`. Tests seed/truncate tables and
 create/drop a throwaway migration DB. No test makes network access and no
 secrets are checked in.
@@ -481,6 +481,44 @@ secrets are checked in.
 - Targeted mutation runs before restore: exact failures recorded in the Phase
   3a mutation-proofs table above; all six mutations reverted, full three-run
   suite green afterward.
+
+## Test database script and migration credentials (after Phase 3a)
+
+- `scripts/test_db.sh` starts or reuses the `waywise-pg` container (Docker or
+  Podman) on port 5433. It waits for TCP readiness and ensures `waywise_test`
+  is a LOGIN role with CREATEDB only (not superuser, CREATEROLE, REPLICATION,
+  or BYPASSRLS), owning the `waywise_test` database. The image's bootstrap
+  superuser is left passwordless and NOLOGIN, so `waywise_test` is the only
+  login-capable role. Stop/remove commands are printed on success.
+- `apps/api/tests/test_migrations.py` creates and drops its throwaway database
+  with the credentials from `DATABASE_URL` (the `waywise_test` role needs only
+  CREATEDB); `MIGRATION_ADMIN_DSN` overrides the admin DSN. Hardcoded admin
+  credentials were removed from tests and docs.
+- `README.md` documents the script under "Running the tests";
+  `LIMITATIONS.md` notes the podman-based local verification.
+
+### Verification (fresh container, postgres:16)
+
+`podman rm -f -v waywise-pg && ./scripts/test_db.sh` created the container and
+reported ready; re-running the script reused it (including after `podman
+stop`). Role query (`rolname, rolsuper, rolcreatedb, rolcreaterole,
+rolreplication, rolbypassrls, rolcanlogin`):
+
+```
+bootstrap|t|t|t|t|t|f
+waywise_test|f|t|f|f|f|t
+```
+
+The only `rolcanlogin` role is `waywise_test`; there is no `postgres` role.
+
+- `.venv/bin/python -m pytest -q --timeout=30`: **161 passed**, 1 warning,
+  37.66 s (fresh container).
+- `.venv/bin/python -m pytest -q tests/test_migrations.py --timeout=30`:
+  **4 passed**, 1 warning, 0.98 s.
+- `.venv/bin/python -m ruff check .`: All checks passed.
+- `.venv/bin/python -m mypy app`: Success: no issues found in 32 source files.
+- `MIGRATION_ADMIN_DSN` negative check with a nonexistent role failed at the
+  admin connection; without the override the migration tests passed.
 
 ## Files changed in Phase 3a
 
@@ -535,8 +573,9 @@ secrets are checked in.
 
 ## Known limitations / unverified
 
-- Docker CLI is absent; `podman build` verified the API image build earlier,
-  but `docker compose config/up` and GitHub-hosted CI execution are unverified.
+- Docker CLI is absent; `scripts/test_db.sh` uses podman for the test
+  database. `podman build` verified the API image build earlier, but
+  `docker compose config/up` and GitHub-hosted CI execution are unverified.
 - Python 3.14.10 local / 3.14.11 in the rebuilt container image (3.12 not
   available locally), as documented in `LIMITATIONS.md`.
 - Real Bangalore graph is built locally under ignored `apps/api/data/`
@@ -559,5 +598,7 @@ secrets are checked in.
 
 ## Next actions
 
-Phase 3a is complete and verified. Frontend and Phase 3b/3c/3d/Phase 4 have
-not been started; wait for explicit user confirmation before continuing.
+Phase 3a is complete and verified. The local test-database script and the
+CREATEDB-only migration-test cleanup are complete. Frontend and Phase
+3b/3c/3d/Phase 4 have not been started; wait for explicit user confirmation
+before continuing.

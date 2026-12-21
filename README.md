@@ -105,10 +105,29 @@ alias), alongside `ROUTE_MAX_CONCURRENCY`, `ROUTE_DEADLINE_S`,
 `ROUTE_MAX_VIA_POINTS`, `ROUTE_MAX_BLOCKED_EDGES`, `ROUTE_EXECUTION`, and
 `GRAPH_PATH`.
 
-## Testing
+## Running the tests
+
+Start the throwaway PostgreSQL test database (the script reuses an existing
+`waywise-pg` container when present):
+
+```bash
+./scripts/test_db.sh
+```
+
+The script starts a `waywise-pg` container on port `5433` with Docker or
+Podman, waits until PostgreSQL is ready, and ensures the `waywise_test` role
+has `CREATEDB` (and is not a superuser). It prints the connection URL and the
+commands to stop or remove the container. Set `TEST_DB_IMAGE` to override the
+default `docker.io/library/postgres:16` image.
+
+The migration test creates and drops its own throwaway database with the
+`waywise_test` role. Only if a different admin connection is needed, set
+`MIGRATION_ADMIN_DSN` to a psycopg-compatible `postgresql://` DSN; that role
+must be able to `SET ROLE waywise_test` (or be a superuser).
 
 - Web: `npm run test` (Vitest), `npm run lint`, `npm run build`.
-- API: `pytest -q --timeout=30`, `ruff check .`, `mypy app` (the test suite requires a PostgreSQL test database; see `apps/api/.env.example` and `.github/workflows/ci.yml`).
+- API (from `apps/api`): `.venv/bin/python -m pytest -q --timeout=30`,
+  `.venv/bin/python -m ruff check .`, `.venv/bin/python -m mypy app`.
 
 ## Original hackathon attribution
 
