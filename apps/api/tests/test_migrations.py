@@ -3,6 +3,10 @@
 The test creates its own database, runs ``alembic upgrade head`` against it,
 verifies the resulting schema, then terminates connections and drops it. The
 shared ``waywise_test`` database is never migrated or modified.
+
+The throwaway database is created with the credentials from ``DATABASE_URL``;
+that role only needs CREATEDB. Set ``MIGRATION_ADMIN_DSN`` to a
+psycopg-compatible ``postgresql://`` DSN to use a different admin connection.
 """
 
 import os
@@ -33,11 +37,20 @@ EXPECTED_HEAD = "0003"
 
 
 def _admin_dsn() -> str:
-    configured = os.environ.get("TEST_ADMIN_DATABASE_URL")
+    """Connection used only to create and drop the throwaway database.
+
+    The default is the test role from ``TEST_DATABASE_URL`` (which needs
+    CREATEDB). ``MIGRATION_ADMIN_DSN`` overrides it when a separate admin
+    connection is required; that role must be able to ``SET ROLE`` to the
+    test role, or be a superuser.
+    """
+    configured = os.environ.get("MIGRATION_ADMIN_DSN")
     if configured:
         return configured
     base = make_url(TEST_DATABASE_URL)
-    return f"postgresql://postgres:postgres@{base.host}:{base.port}/postgres"
+    return base.set(drivername="postgresql", database="postgres").render_as_string(
+        hide_password=False
+    )
 
 
 def test_alembic_upgrade_head_on_fresh_database() -> None:
@@ -51,9 +64,12 @@ def test_alembic_upgrade_head_on_fresh_database() -> None:
     temp_psycopg_url = base.set(database=database_name, drivername="postgresql")
     temp_psycopg_dsn = temp_psycopg_url.render_as_string(hide_password=False)
 
-    # The test credentials connect to the temp database, so grant them
-    # ownership of it (the admin role may be a different superuser).
-    owner = base.username or "postgres"
+    # The test credentials connect to the temp database, so make that role
+    # its owner. The admin connection only needs CREATEDB (or must be able to
+    # SET ROLE to the test role when MIGRATION_ADMIN_DSN is used).
+    owner = base.username
+    if owner is None:
+        raise RuntimeError("TEST_DATABASE_URL must include a username")
 
     with psycopg.connect(_admin_dsn(), autocommit=True) as admin:
         admin.execute(
