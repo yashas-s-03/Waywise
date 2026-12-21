@@ -163,8 +163,66 @@ describe("reduceRealtime", () => {
       expect(next.snapshot?.pendingProposal).toBeNull();
       expect(next.snapshot?.acceptedProposal).toBeNull();
       expect(next.snapshot?.declinedProposal).toBeNull();
+      expect(next.snapshot?.endedProposal?.id).toBe("proposal-1");
+      expect(next.snapshot?.endedProposal?.status).toBe(status);
       expect(next.version).toBe(4);
     }
+  });
+
+  it("replaces ended-proposal outcomes when a proposal is declined or accepted", () => {
+    let state = stateFromSnapshot(
+      makeSnapshot({
+        version: 3,
+        pending_proposal: makeProposal({ id: "proposal-1" }),
+      }),
+    );
+    state = reduceRealtime(state, {
+      type: "event",
+      message: {
+        type: "proposal.updated",
+        session_id: SESSION,
+        version: 4,
+        proposal: makeProposal({
+          id: "proposal-1",
+          status: "expired",
+          decided_at: "2026-12-21T10:05:00Z",
+        }),
+      },
+    });
+    expect(state.snapshot?.endedProposal?.status).toBe("expired");
+
+    const declined = reduceRealtime(state, {
+      type: "event",
+      message: {
+        type: "proposal.updated",
+        session_id: SESSION,
+        version: 5,
+        proposal: makeProposal({
+          id: "proposal-2",
+          status: "declined",
+          decided_at: "2026-12-21T10:06:00Z",
+        }),
+      },
+    });
+    expect(declined.snapshot?.endedProposal).toBeNull();
+    expect(declined.snapshot?.declinedProposal?.id).toBe("proposal-2");
+
+    const accepted = reduceRealtime(declined, {
+      type: "event",
+      message: {
+        type: "proposal.updated",
+        session_id: SESSION,
+        version: 6,
+        proposal: makeProposal({
+          id: "proposal-3",
+          status: "accepted",
+          decided_at: "2026-12-21T10:07:00Z",
+        }),
+      },
+    });
+    expect(accepted.snapshot?.endedProposal).toBeNull();
+    expect(accepted.snapshot?.acceptedProposal?.id).toBe("proposal-3");
+    expect(accepted.snapshot?.declinedProposal?.id).toBe("proposal-2");
   });
 
   it("ignores stale versions and treats duplicate events idempotently", () => {
@@ -228,6 +286,8 @@ describe("reduceRealtime", () => {
     });
     expect(state.version).toBe(3);
     expect(state.snapshot?.pendingProposal).toBeNull();
+    expect(state.snapshot?.endedProposal?.id).toBe("old");
+    expect(state.snapshot?.endedProposal?.status).toBe("superseded");
 
     const replacement = makeProposal({ id: "new", seq: 2, status: "pending" });
     state = reduceRealtime(state, {

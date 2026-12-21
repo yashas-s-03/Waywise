@@ -8,6 +8,7 @@ import {
   makeSnapshot,
   stateFromSnapshot,
 } from "@/test/helpers";
+import type { ProposalResponse } from "@/lib/api/types";
 import { reduceRealtime } from "@/lib/realtime/reducer";
 
 import {
@@ -251,6 +252,104 @@ describe("SessionShell guest decisions", () => {
     expect(
       screen.queryByRole("button", { name: "Accept" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows live expired, withdrawn, and superseded proposal outcomes", () => {
+    let state = stateFromSnapshot(
+      makeSnapshot({
+        version: 3,
+        pending_proposal: makeProposal({ id: "proposal-1", note: "First" }),
+      }),
+    );
+    const makeUpdate = (version: number, proposal: ProposalResponse) =>
+      reduceRealtime(state, {
+        type: "event",
+        message: {
+          type: "proposal.updated",
+          session_id: "session-1",
+          version,
+          proposal,
+        },
+      });
+
+    state = makeUpdate(
+      4,
+      makeProposal({
+        id: "proposal-1",
+        status: "expired",
+        decided_at: "2026-12-21T10:05:00Z",
+      }),
+    );
+    const { rerender } = render(
+      <SessionShell
+        {...makeProps({ role: "host", state, handlers: makeHandlers() })}
+      />,
+    );
+    expect(
+      screen.getByText("The last pending proposal expired."),
+    ).toBeInTheDocument();
+
+    state = makeUpdate(
+      5,
+      makeProposal({
+        id: "proposal-1",
+        status: "withdrawn",
+        decided_at: "2026-12-21T10:06:00Z",
+      }),
+    );
+    rerender(
+      <SessionShell
+        {...makeProps({ role: "host", state, handlers: makeHandlers() })}
+      />,
+    );
+    expect(
+      screen.getByText("The last pending proposal was withdrawn."),
+    ).toBeInTheDocument();
+
+    let superseding = stateFromSnapshot(
+      makeSnapshot({
+        version: 3,
+        pending_proposal: makeProposal({ id: "old", seq: 1, note: "Old" }),
+      }),
+    );
+    superseding = reduceRealtime(superseding, {
+      type: "event",
+      message: {
+        type: "proposal.updated",
+        session_id: "session-1",
+        version: 4,
+        proposal: makeProposal({ id: "old", seq: 1, status: "superseded" }),
+      },
+    });
+    superseding = reduceRealtime(superseding, {
+      type: "event",
+      message: {
+        type: "proposal.created",
+        session_id: "session-1",
+        version: 4,
+        proposal: makeProposal({
+          id: "new",
+          seq: 2,
+          note: "Newest",
+          status: "pending",
+        }),
+      },
+    });
+    rerender(
+      <SessionShell
+        {...makeProps({
+          role: "host",
+          state: superseding,
+          handlers: makeHandlers(),
+        })}
+      />,
+    );
+    expect(screen.getByText(/Newest/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "The previous pending proposal was superseded by a newer proposal.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("shows a visible Sign out on this device action with a warning and invokes the handler", async () => {

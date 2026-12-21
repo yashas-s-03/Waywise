@@ -17,6 +17,8 @@ export interface RealtimeSnapshot {
   pendingProposal: ProposalResponse | null;
   acceptedProposal: ProposalResponse | null;
   declinedProposal: ProposalResponse | null;
+  /** Latest proposal that left pending as expired, withdrawn, or superseded. */
+  endedProposal: ProposalResponse | null;
   settings: SessionSettingsResponse;
 }
 
@@ -59,6 +61,7 @@ function snapshotFromMessage(message: SnapshotMessage): RealtimeSnapshot {
     pendingProposal: message.pending_proposal ?? null,
     acceptedProposal: message.accepted_proposal ?? null,
     declinedProposal: null,
+    endedProposal: null,
     settings: message.settings,
   };
 }
@@ -97,6 +100,7 @@ function applyEvent(
               ? null
               : snapshot.pendingProposal,
           acceptedProposal: proposal,
+          endedProposal: null,
         };
       }
       if (proposal.status !== "pending") {
@@ -114,14 +118,25 @@ function applyEvent(
       let pendingProposal = snapshot.pendingProposal;
       let acceptedProposal = snapshot.acceptedProposal;
       let declinedProposal = snapshot.declinedProposal;
+      let endedProposal = snapshot.endedProposal;
       if (proposal.status === "accepted") {
         acceptedProposal = proposal;
         if (pendingProposal?.id === proposal.id) pendingProposal = null;
+        endedProposal = null;
       } else if (proposal.status === "pending") {
         pendingProposal = proposal;
       } else {
         if (pendingProposal?.id === proposal.id) pendingProposal = null;
-        if (proposal.status === "declined") declinedProposal = proposal;
+        if (proposal.status === "declined") {
+          declinedProposal = proposal;
+          endedProposal = null;
+        } else if (
+          proposal.status === "expired" ||
+          proposal.status === "withdrawn" ||
+          proposal.status === "superseded"
+        ) {
+          endedProposal = proposal;
+        }
       }
       return {
         ...snapshot,
@@ -129,6 +144,7 @@ function applyEvent(
         pendingProposal,
         acceptedProposal,
         declinedProposal,
+        endedProposal,
       };
     }
     case "settings.updated":
@@ -218,6 +234,12 @@ export function reduceRealtime(
             action.declinedProposal === undefined
               ? snapshot.declinedProposal
               : action.declinedProposal,
+          endedProposal:
+            action.pendingProposal ||
+            (action.acceptedProposal !== null &&
+              action.acceptedProposal.id !== snapshot.acceptedProposal?.id)
+              ? null
+              : snapshot.endedProposal,
           settings: action.settings ?? snapshot.settings,
         },
         version: action.version,

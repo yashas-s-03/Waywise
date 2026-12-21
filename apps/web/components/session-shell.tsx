@@ -39,6 +39,15 @@ function formatCoordinate(point: Coordinate): string {
   return `${point.lat.toFixed(4)}, ${point.lon.toFixed(4)}`;
 }
 
+function proposalEndedLabel(status: string): string {
+  if (status === "expired") return "The last pending proposal expired.";
+  if (status === "withdrawn") return "The last pending proposal was withdrawn.";
+  if (status === "superseded") {
+    return "The previous pending proposal was superseded by a newer proposal.";
+  }
+  return "The last pending proposal is no longer pending.";
+}
+
 export function SessionShell({
   sessionId,
   role,
@@ -63,6 +72,7 @@ export function SessionShell({
   const pendingProposal = snapshot?.pendingProposal ?? null;
   const acceptedProposal = snapshot?.acceptedProposal ?? null;
   const declinedProposal = snapshot?.declinedProposal ?? null;
+  const endedProposal = snapshot?.endedProposal ?? null;
   const closures = snapshot?.closures ?? [];
 
   const meta = useMemo(
@@ -239,6 +249,12 @@ export function SessionShell({
               </h2>
               {pendingProposal ? (
                 <div className="mt-3 space-y-3">
+                  {endedProposal?.status === "superseded" &&
+                  endedProposal.id !== pendingProposal.id ? (
+                    <p className="text-sm text-slate-700">
+                      {proposalEndedLabel("superseded")}
+                    </p>
+                  ) : null}
                   <p className="text-sm text-slate-700">
                     Origin: {formatCoordinate(pendingProposal.origin)} ·
                     Destination:{" "}
@@ -288,9 +304,16 @@ export function SessionShell({
                   )}
                 </div>
               ) : (
-                <p className="mt-2 text-sm text-slate-700">
-                  No pending proposal.
-                </p>
+                <>
+                  <p className="mt-2 text-sm text-slate-700">
+                    No pending proposal.
+                  </p>
+                  {endedProposal ? (
+                    <p className="mt-1 text-sm text-slate-700">
+                      {proposalEndedLabel(endedProposal.status)}
+                    </p>
+                  ) : null}
+                </>
               )}
             </section>
 
