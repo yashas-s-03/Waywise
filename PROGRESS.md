@@ -3,9 +3,11 @@
 ## Current phase
 
 Phase 3b (web foundation: typed API client, anonymous auth storage, public
-invite preview, session shell, realtime client, and security headers) is
-complete and verified. No map, route editor, or guest turn-by-turn navigation
-has been started. Wait for explicit user confirmation before continuing.
+invite preview, session shell, realtime client, and security headers) and its
+close-out fix-up are complete and verified. No map, route editor, or guest
+turn-by-turn navigation has been started. ADR 0006's identity-persistence
+recommendation is report-only and awaits an explicit user decision; token
+storage is unchanged. Wait for explicit user confirmation before continuing.
 
 ## Completed phases
 
@@ -15,6 +17,8 @@ user. Phase 2 started only after acceptance.
 Phase 2 (road graph and router, stages 2a–2d) — complete and verified.
 Phase 3a (remote route control backend) — complete and verified.
 Phase 3b (web foundation, preview only) — complete and verified.
+Phase 3b fix-up close-out (items 1–7) — complete and verified; identity
+persistence recommendation awaits user decision.
 
 ## Housekeeping (before Phase 2)
 
@@ -408,9 +412,9 @@ then the file was restored with `git checkout` and the suite re-verified.
 ## Verification (after 2c API)
 
 Environment: Linux, Python 3.14.10 in `apps/api/.venv`; local PostgreSQL 18.6
-test database on port 5433 (`waywise_test`) recreated as an ephemeral cluster
-in `/tmp/opencode/pgdata` after the environment restart (role `waywise_test`,
-password `waywise_test`). Tests seed/truncate
+test database on port 5433 (`waywise_test`) in the `waywise-pg` container
+managed by `scripts/test_db.sh` (role `waywise_test`, password `waywise_test`).
+Tests seed/truncate
 tables and create/drop a throwaway migration DB. No test performs network
 access and no secrets are checked in.
 
@@ -465,9 +469,9 @@ test database on port 5433 (`waywise_test`), optional graph extra installed
 ## Verification (after Phase 3a)
 
 Environment: Linux, Python 3.14.10 in `apps/api/.venv`; local PostgreSQL 18.6
-test database on port 5433 (`waywise_test`) recreated as an ephemeral cluster
-in `/tmp/opencode/pgdata` after the environment restart (role `waywise_test`,
-password `waywise_test`). The real Bangalore graph
+test database on port 5433 (`waywise_test`) in the `waywise-pg` container
+managed by `scripts/test_db.sh` (role `waywise_test`, password
+`waywise_test`). The real Bangalore graph
 was present in ignored `apps/api/data/`. Tests seed/truncate tables and
 create/drop a throwaway migration DB. No test makes network access and no
 secrets are checked in.
@@ -591,6 +595,76 @@ The only `rolcanlogin` role is `waywise_test`; there is no `postgres` role.
   `*.tsbuildinfo` is ignored. `.npmrc` pins `legacy-peer-deps=true` (TS 6 vs
   `openapi-typescript`) with explicit `vite` and `@testing-library/dom` devDeps.
 
+### Phase 3b fix-up close-out (items 1–7)
+
+Commits on `feat/remote-route-control`: `93032df` (item 1), `bed3dcb` (item 2),
+`787f0ed` (item 3), `7f6d7c6` (item 4), `50168fb` (item 5), `0f542ae`
+(item 7); item 6 and this record are in the final docs commit.
+
+1. **Public invite host display (done, `93032df`)**: `GET
+   /invites/{token}/public` returns neutral `"Your host"` / `"wants to guide
+   your route"`; no host user id is in the response. The key set remains
+   `{host_display_name, purpose, session_id}`; the test asserts the exact key
+   set and that `host_display_name` is not a UUID. Join page copy updated.
+   Verified: `pytest tests/test_invites.py` 8 passed, ruff clean, `vitest`
+   join tests 3 passed, contracts unchanged.
+2. **Identity persistence analysis (done, report only, `bed3dcb`)**: ADR 0006
+   addendum records observed same-tab reload retention, new-tab/browser
+   restart loss, mobile emulation, claimed-invite 400, both storages being
+   readable under same-origin XSS, and options (recommended `localStorage`
+   fallback capped at 24h from `auth_time`, resume code, status quo). Status
+   remains "Proposed; awaiting user decision"; no token-storage code changed.
+3. **Close-out verification (done, `787f0ed`)**:
+   - Real-graph process-pool smoke script `apps/api/scripts/smoke_process_pool.py`
+     (runs `ENV=development`, `ROUTE_EXECUTION=process` against the test DB
+     and `apps/api/data/graph.npz`): `ProcessPoolBackend` workers=2, 53,764
+     nodes / 139,930 directed edges, graph SHA
+     `b948b464de7cf6cc0112d9deec220d179ca7c4d72c6831f0cbed9cf03df516a0`,
+     route 47 edges / 3,973.9 m / 300.3 s, realtime snapshot v1,
+     `proposal.created` v2 and `proposal.updated` accepted v3 delivered to
+     host+guest, `SMOKE OK` (cleans up its rows).
+   - Process-pool `expand_edges` test covers bidirectional expansion/dedupe,
+     a one-way edge, and the preserved typed `UnknownEdgeError`
+     (`unknown_edge`).
+   - Added active-closure expansion cap test: two closures whose union exceeds
+     `ROUTE_MAX_BLOCKED_EDGES` -> 422 `validation_error` with
+     `At most {cap} blocked edges are allowed`, no proposal row written; the
+     same request with `use_closures=false` succeeds.
+   - `docs/realtime.md` documents versioning, snapshot authority, gap/resync
+     behavior, and observed-expiry ordering; the API reconnect test asserts a
+     fresh snapshot carries the latest state and subsequent events continue;
+     existing web reducer/connection tests cover stale/duplicate/gap/resync
+     flows.
+   - Flakiness loop: 20/20 runs passed of `test_closures.py`,
+     `test_proposals.py`, `test_realtime.py`, `test_ws.py`,
+     `test_invites.py`, `test_auth.py`, `test_ratelimit.py` (**112 passed**
+     each, 17.09–20.13 s).
+4. **CI (done, `7f6d7c6`)**: `.github/workflows/ci.yml` web job runs contracts
+   drift, lint, typecheck, Vitest, and build; the API job's Postgres service,
+   health check, and `DATABASE_URL` now use `waywise_test/waywise_test` instead
+   of `postgres/postgres`. CI has not run on GitHub, only locally.
+5. **Web Docker image (done, `50168fb`)**: Dockerfile builds from the repo-root
+   context with generated contracts copied for type resolution, sets
+   `NEXT_PUBLIC_API_URL` as a build arg, and copies `public` and `.next/static`
+   into the standalone runner; added root `.dockerignore` and
+   `public/robots.txt`. Podman build succeeded; running the image served `/`
+   200 (`Waywise`, CSP/security headers), `/robots.txt` 200, and
+   `/_next/static/chunks/3ynus0rb2wl97.css` 200 (15,697 bytes). Container
+   removed; `docker compose up` remains unverified (no Docker CLI).
+6. **Docs (done)**: removed the stale ephemeral-cluster path references from
+   `PROGRESS.md`; updated counts and limitations.
+7. **Decline E2E (done, `0f542ae`)**: reducer tracks `proposal.updated` with
+   status `declined` (clears pending, preserves across REST resync), host/guest
+   UI shows "Declined proposal" with note/estimate/decided time; added reducer
+   and shell unit tests plus a second Playwright test where the guest declines
+   and the host observes the declined proposal live (page marker unchanged, no
+   reload). E2E output: **2 passed (9.6s)**.
+
+Current verification from this close-out: API full suite **177 passed**, 1
+warning (Starlette TestClient httpx deprecation), 36.91 s; ruff clean; mypy
+clean (33 source files); web **11 files / 93 tests passed**, lint and typecheck
+clean; `npm run contracts` regenerated no diff; Playwright **2 passed**.
+
 ### Files changed in Phase 3b
 
 - `apps/api/app/api/invites.py`, `apps/api/app/core/rate_limit.py`,
@@ -684,8 +758,12 @@ The only `rolcanlogin` role is `waywise_test`; there is no `postgres` role.
 - Browser auth tokens are kept in memory with a `sessionStorage` fallback
   (ADR 0006); same-origin XSS can still read them, and a new tab starts a new
   anonymous identity. CSP still allows `'unsafe-inline'` for Next hydration.
-- Web Docker standalone image is unverified and does not copy `.next/static`
-  in the current Dockerfile; local `next start` works.
+- Web Docker standalone image verified locally with Podman: the image builds
+  and serves `/`, `public/robots.txt`, and `.next/static` assets; `docker
+  compose up` remains unverified (no Docker CLI).
+- The "Declined proposal" panel is driven by live `proposal.updated` events
+  and preserved across REST resync, but declined proposals are not included in
+  WebSocket snapshots, so a fresh reconnect snapshot clears the panel.
 - Phase 3a route-control settings and safety limitations (including
   guest-controlled auto-accept, lazy proposal expiry, graph SHA mismatch
   handling, and realtime event scope) are documented in `LIMITATIONS.md`.

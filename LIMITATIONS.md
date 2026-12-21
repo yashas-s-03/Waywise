@@ -244,9 +244,16 @@ The API image does not include a built `data/graph.npz`; non-test starts need
   Chromium installed locally, the Podman `waywise-pg` test database, the API
   fixture graph, and a built web server. CI covers lint, typecheck, Vitest,
   contracts drift, and build only.
-- The web Dockerfile builds a standalone output but does not copy
-  `.next/static` into the runtime stage and has not been verified; local
-  `next start` works.
+- The web Dockerfile builds the standalone server and copies `public` and
+  `.next/static` into the runtime stage. Verified locally with Podman from the
+  repo-root build context: the image built, and the running container served
+  `/` (200), `/robots.txt` (200), and a hashed `/_next/static/...css` asset
+  (200). `docker compose up` remains unverified because the Docker CLI is
+  absent.
+- The session UI shows a declined proposal from a live `proposal.updated`
+  event and preserves it across REST resync, but declined proposals are not
+  included in WebSocket snapshots or `/proposals/current`, so the panel clears
+  on a fresh reconnect snapshot.
 
 ## Application / operations
 
