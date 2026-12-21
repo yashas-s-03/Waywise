@@ -2,9 +2,10 @@
 
 ## Current phase
 
-Phase 3a (remote route control backend: closures, proposals, auto-accept,
-realtime events) is complete and verified. No frontend or Phase 3b/3c/3d/4
-work has been started. Wait for explicit user confirmation before continuing.
+Phase 3b (web foundation: typed API client, anonymous auth storage, public
+invite preview, session shell, realtime client, and security headers) is
+complete and verified. No map, route editor, or guest turn-by-turn navigation
+has been started. Wait for explicit user confirmation before continuing.
 
 ## Completed phases
 
@@ -13,6 +14,7 @@ Phase 1 (FastAPI backend and session security) — complete and accepted by the
 user. Phase 2 started only after acceptance.
 Phase 2 (road graph and router, stages 2a–2d) — complete and verified.
 Phase 3a (remote route control backend) — complete and verified.
+Phase 3b (web foundation, preview only) — complete and verified.
 
 ## Housekeeping (before Phase 2)
 
@@ -520,6 +522,88 @@ The only `rolcanlogin` role is `waywise_test`; there is no `postgres` role.
 - `MIGRATION_ADMIN_DSN` negative check with a nonexistent role failed at the
   admin connection; without the override the migration tests passed.
 
+## Phase 3b — Web foundation (complete)
+
+### Backend contract follow-up (3b.0/3b.1)
+
+- `InvitePublicResponse` now includes `session_id` alongside
+  `host_display_name` and `purpose`; tests assert the exact key set.
+- `GET /invites/{token}/public` is per-IP rate-limited (30/min) and returns
+  the same 404 for unknown, expired, and revoked tokens.
+- `POST /sessions/{session_id}/join` is unchanged; cross-session invite
+  rejection remains covered.
+- Contracts regenerated and committed:
+  `packages/contracts/{schema/openapi.json,schema/realtime.json,generated/openapi.d.ts,generated/realtime.d.ts}`.
+- API verification after the follow-up: **174 passed**, 1 warning; ruff and
+  mypy clean; migration tests and drift check green.
+
+### Web foundation (3b.2–3b.5)
+
+- Next.js App Router + React 19 + strict TypeScript + Tailwind v4,
+  mobile-first pages: `/` (honest two-sentence landing), `/host/new`
+  (create session, invite link, copy button, expiry), `/join/[token]`
+  (public preview explaining host/guest permissions and preview limitations,
+  then join), and `/s/[id]` (role, status, connection banner, closures,
+  pending/accepted proposal, settings; guest accept/decline + auto-accept
+  toggle with warning; host create-proposal coordinate form). Every page has
+  the footer `© OpenStreetMap contributors, ODbL`.
+- Typed fetch client uses generated OpenAPI types; backend `{detail: {code,
+  message}}` errors and plain/HTTP status fallbacks map to `ApiError`, unknown
+  shapes to safe generic messages. API base URL comes only from
+  `NEXT_PUBLIC_API_URL` (WebSocket derived from it); no third-party keys in
+  source or bundle.
+- `AuthManager` authenticates anonymously on first use, keeps the token in
+  memory with `sessionStorage` reload fallback (never `localStorage`), refreshes
+  proactively about 5 minutes before expiry, retries once on 401, and never
+  logs tokens. Decision recorded in `docs/adr/0006-web-token-storage-and-security.md`.
+- `/join/[token]` is served with `Referrer-Policy: no-referrer`; after join
+  the client calls `router.replace` to remove the token from the URL/history.
+- `next.config.mjs` sets a CSP scoped to the configured API origin and WebSocket
+  scheme (with `'unsafe-inline'` for Next hydration; `'unsafe-eval'` only in
+  development), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Permissions-Policy`, and the join-route referrer policy. Production build
+  headers verified with `next start` + curl.
+- Realtime client implements `docs/realtime.md`: first-frame auth, snapshot,
+  heartbeat, reconnect with exponential backoff + jitter, and REST resync via
+  `/proposals/current`, `/closures`, and session fetch on version gaps,
+  disconnects, and reconnects; pure reducer ignores duplicates/stale events and
+  flags gaps. UI shows connecting/reconnecting/failed banners and never presents
+  stale state as live.
+- Verification from `apps/web`:
+  - `npm run typecheck` and `npm run lint`: clean.
+  - `npm run test`: **11 test files, 91 tests passed**.
+  - `NEXT_PUBLIC_API_URL=http://localhost:8000 npm run build`: clean production
+    build (`/`, `/host/new` static; `/join/[token]`, `/s/[id]` dynamic).
+  - Mutation proofs: removing `router.replace` from `JoinView` failed
+    `components/join-view.test.tsx` (1 failed / 2 passed); removing the reducer
+    version-gap resync check failed `lib/realtime/reducer.test.ts` and
+    `lib/realtime/connection.test.ts` (3 failed / 8 passed). Both reverted and
+    targeted tests green (14 passed).
+- Local-only Playwright e2e (`npm run test:e2e` from `apps/web`, not in CI):
+  starts the API against the fixture graph and throwaway `waywise_test`
+  database, builds/starts the web app, uses two browser contexts, and verifies
+  host session creation, invite link, guest join with URL token removal, live
+  proposal delivery without refresh, acceptance, and host-side accepted state.
+  Result: **1 passed** (Chromium installed locally; Podman test DB). Full suite
+  is intentionally omitted from CI because it needs the container runtime,
+  API venv, and browser.
+- `apps/web/tsconfig.json` was updated by Next build (jsx/plugin/paths);
+  `*.tsbuildinfo` is ignored. `.npmrc` pins `legacy-peer-deps=true` (TS 6 vs
+  `openapi-typescript`) with explicit `vite` and `@testing-library/dom` devDeps.
+
+### Files changed in Phase 3b
+
+- `apps/api/app/api/invites.py`, `apps/api/app/core/rate_limit.py`,
+  `apps/api/tests/{conftest,test_invites,test_ratelimit}.py` (contract
+  follow-up; refresh auth work in `apps/api/app/api/auth.py`,
+  `apps/api/app/core/{config,security}.py`, `apps/api/tests/test_auth.py`)
+- `packages/contracts/{schema,generated}/...` regenerated
+- `apps/web/{app,components,lib,test,e2e}/...`, `apps/web/{next.config.mjs,
+  vitest.config.ts,playwright.config.ts,package.json,package-lock.json,
+  .env.example,.npmrc,next-env.d.ts,tsconfig.json}`
+- `docker-compose.yml`, `README.md`, `LIMITATIONS.md`, `PROGRESS.md`
+- `docs/adr/0006-web-token-storage-and-security.md`, `.gitignore`
+
 ## Files changed in Phase 3a
 
 - `apps/api/app/routing/metadata.py` (`load_graph_sha`), `app/main.py` (startup
@@ -591,14 +675,23 @@ The only `rolcanlogin` role is `waywise_test`; there is no `postgres` role.
 - Real graph covers central Bangalore only; turn restrictions, traffic,
   time-dependent speeds/access, ferries, and non-drivable modes are not
   modelled (documented in ADR 0005 / LIMITATIONS.md).
-- `apps/web` remains a scaffold.
+- Local-only Playwright e2e requires the Podman `waywise-pg` test database,
+  the API venv, and an installed Chromium (`npx playwright install chromium`);
+  it is documented in `README.md` and not run in CI.
+- `apps/web` is a preview foundation only: no map, route editor, or guest
+  turn-by-turn navigation yet (Phase 3c/3d and later), and distance/duration
+  are server estimates as documented in `LIMITATIONS.md`.
+- Browser auth tokens are kept in memory with a `sessionStorage` fallback
+  (ADR 0006); same-origin XSS can still read them, and a new tab starts a new
+  anonymous identity. CSP still allows `'unsafe-inline'` for Next hydration.
+- Web Docker standalone image is unverified and does not copy `.next/static`
+  in the current Dockerfile; local `next start` works.
 - Phase 3a route-control settings and safety limitations (including
   guest-controlled auto-accept, lazy proposal expiry, graph SHA mismatch
   handling, and realtime event scope) are documented in `LIMITATIONS.md`.
 
 ## Next actions
 
-Phase 3a is complete and verified. The local test-database script and the
-CREATEDB-only migration-test cleanup are complete. Frontend and Phase
-3b/3c/3d/Phase 4 have not been started; wait for explicit user confirmation
-before continuing.
+Phase 3b is complete and verified (web foundation only; no map, route editor,
+or guest navigation). Wait for explicit user confirmation before starting
+Phase 3c/3d or Phase 4.

@@ -220,6 +220,34 @@ The API image does not include a built `data/graph.npz`; non-test starts need
 `python -m scripts.build_graph` (optional `graph` extra and network, or saved
 `--extract` offline).
 
+### Phase 3b web foundation (preview only)
+
+- Pages `/`, `/host/new`, `/join/[token]`, and `/s/[id]` are a session-flow
+  preview: there is no interactive map, route editor, guest turn-by-turn
+  navigation, or geometry rendering. The host enters origin/destination
+  coordinates; distance/duration are server-computed estimates, not live
+  traffic-aware navigation promises.
+- Anonymous auth tokens are held in memory with a `sessionStorage` reload
+  fallback (ADR 0006). Same-origin XSS can still read them; a new tab starts a
+  new anonymous identity; there is no server-side logout/revocation list
+  beyond the backend JWT expiry/refresh grace caps.
+- The client refreshes proactively ~5 minutes before expiry and retries once
+  after a 401. Realtime updates use the in-memory single-process WebSocket hub;
+  the client reconnects with backoff+jitter and resyncs via REST after gaps or
+  disconnects, marking state non-live while reconnecting.
+- CSP allows `'unsafe-inline'` for scripts/styles because Next.js hydration
+  needs it; `'unsafe-eval'` is development-only. There is no nonce/strict CSP.
+- The join screen relies on `router.replace` to strip the invite token after
+  joining and `Referrer-Policy: no-referrer` while the token is in the URL.
+- `NEXT_PUBLIC_API_URL` must be set at build time; there is no fallback URL.
+- Local Playwright e2e is documented and not in CI. It was verified with
+  Chromium installed locally, the Podman `waywise-pg` test database, the API
+  fixture graph, and a built web server. CI covers lint, typecheck, Vitest,
+  contracts drift, and build only.
+- The web Dockerfile builds a standalone output but does not copy
+  `.next/static` into the runtime stage and has not been verified; local
+  `next start` works.
+
 ## Application / operations
 
 - Rate limiters are in-memory and single-process: counters reset on restart

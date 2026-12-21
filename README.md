@@ -55,7 +55,8 @@ npm install
 npm run dev
 ```
 
-Web expects `NEXT_PUBLIC_API_BASE_URL` and `NEXT_PUBLIC_WS_URL` (see `apps/web/.env.example`).
+Web expects `NEXT_PUBLIC_API_URL` (see `apps/web/.env.example`); the WebSocket
+URL is derived from the same value.
 
 ## Road graph build and benchmark
 
@@ -125,9 +126,30 @@ The migration test creates and drops its own throwaway database with the
 `MIGRATION_ADMIN_DSN` to a psycopg-compatible `postgresql://` DSN; that role
 must be able to `SET ROLE waywise_test` (or be a superuser).
 
-- Web: `npm run test` (Vitest), `npm run lint`, `npm run build`.
+- Web: `npm run test` (Vitest), `npm run lint`, `npm run typecheck`,
+  `npm run build`.
 - API (from `apps/api`): `.venv/bin/python -m pytest -q --timeout=30`,
   `.venv/bin/python -m ruff check .`, `.venv/bin/python -m mypy app`.
+
+### Local browser end-to-end test
+
+Playwright e2e is local-only and not part of CI. From the repository root,
+start the test database once with `./scripts/test_db.sh` (Podman or Docker on
+port 5433), install the Chromium browser once with
+`cd apps/web && npx playwright install chromium`, then run:
+
+```bash
+cd apps/web
+npm run test:e2e
+```
+
+The Playwright config starts the API on `127.0.0.1:8000` with the fixture road
+graph and a reset `waywise_test` database, then builds/starts the web app on
+port 3000 with `NEXT_PUBLIC_API_URL=http://127.0.0.1:8000`. The test uses two
+browser contexts: the host creates a session and invite link, the guest opens
+the invite and joins (asserting the token is removed from the URL), the host
+creates a proposal, the guest sees it live without a refresh and accepts, and
+the host sees the accepted state live.
 
 ## Original hackathon attribution
 
