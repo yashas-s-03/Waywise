@@ -214,6 +214,13 @@ benchmark yet. The checked-in fixture has 65 nodes and 227 directed edges.
   observes the expiry. Reconnecting clients get a full snapshot; see
   `docs/realtime.md`. The WebSocket hub and rate limiters remain in-memory
   single-process concerns.
+- Anonymous auth is rate-limited per client IP: `POST /auth/anonymous`
+  defaults to 20 requests/minute (`AUTH_ANON_RATE_LIMIT_PER_MIN`, configurable)
+  and `/auth/refresh` defaults to 20 requests/minute. On shared Wi-Fi/NAT many
+  users share one public IP and can exhaust the bucket; raise
+  `AUTH_ANON_RATE_LIMIT_PER_MIN` for that deployment. Behind a reverse proxy,
+  `TRUSTED_PROXIES` must list the proxy addresses or every request is
+  attributed to the proxy IP (and `X-Forwarded-For` is ignored).
 
 The API image does not include a built `data/graph.npz`; non-test starts need
 `GRAPH_PATH` supplied/mounted or the graph built locally with
@@ -230,8 +237,8 @@ The API image does not include a built `data/graph.npz`; non-test starts need
 - Anonymous auth tokens are held in memory with a `localStorage` reload/restart
   fallback capped at 24 hours from `auth_time` (ADR 0006). Same-origin XSS can
   still read them, and there is no server-side logout/revocation list beyond
-  the backend JWT expiry/refresh grace caps; "Leave session" clears local
-  storage only. **Two tabs or windows in one browser profile share one
+  the backend JWT expiry/refresh grace caps; "Sign out on this device" clears
+  local storage only. **Two tabs or windows in one browser profile share one
   anonymous identity** (and the same stored token and last-session pointer), so
   host/guest demos and manual tests must use separate browser profiles or a
   private window. Opening a host role and a guest invite in one profile

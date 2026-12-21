@@ -102,7 +102,12 @@ def create_app() -> FastAPI:
                 if request.url.path == "/auth/anonymous"
                 else f"refresh:{client_ip}"
             )
-            if not auth_rate_limiter.is_allowed(bucket):
+            limit = (
+                settings.auth_anon_rate_limit_per_min
+                if request.url.path == "/auth/anonymous"
+                else None
+            )
+            if not auth_rate_limiter.is_allowed(bucket, max_attempts=limit):
                 return JSONResponse(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     content={"detail": "Too many authentication attempts. Try again later."},

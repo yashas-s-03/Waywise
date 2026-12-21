@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     # measured from the original authentication time (auth_time claim).
     jwt_refresh_grace_minutes: int = Field(default=1440, ge=0)
     jwt_auth_max_minutes: int = Field(default=1440, ge=1)
+    # Anonymous POST /auth/anonymous attempts per minute per client IP.
+    # Raise on shared Wi-Fi/NAT where many users share one public IP, and
+    # ensure TRUSTED_PROXIES is correct behind a reverse proxy so the real
+    # client address is used.
+    auth_anon_rate_limit_per_min: int = Field(default=20, ge=1)
     invite_expire_minutes: int = 1440
     cors_origins: Annotated[list[str], NoDecode, BeforeValidator(_parse_str_list)] = [
         "http://localhost:3000"

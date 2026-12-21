@@ -60,19 +60,22 @@ class RateLimiter:
             self._buckets.pop(k, None)
             self._last_hit.pop(k, None)
 
-    def is_allowed(self, key: str) -> bool:
+    def is_allowed(self, key: str, max_attempts: int | None = None) -> bool:
         """Return True if the request identified by ``key`` is allowed.
 
         Each allowed hit appends the current time to the key's window.
         Hits older than ``window_seconds`` are dropped on every call.
+        ``max_attempts`` optionally overrides the limiter's configured limit
+        for this call (used by settings that can change between requests).
         """
+        limit = self.max_attempts if max_attempts is None else max_attempts
         self._maybe_cleanup()
         now = time.monotonic()
         window_start = now - self.window_seconds
         with self._lock:
             hits = [t for t in self._buckets[key] if t > window_start]
             self._buckets[key] = hits
-            if len(hits) >= self.max_attempts:
+            if len(hits) >= limit:
                 # Still record the last-hit time so the bucket can be
                 # expired later even though it's full.
                 self._last_hit[key] = now

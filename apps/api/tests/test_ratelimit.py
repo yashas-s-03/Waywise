@@ -14,7 +14,7 @@ import uuid
 
 import jwt as pyjwt
 
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.core.rate_limit import (
     RateLimiter,
     client_ip_from_request,
@@ -40,6 +40,25 @@ def test_auth_rate_limit_per_client_ip(client) -> None:
         "/auth/anonymous", headers={"X-Forwarded-For": "203.0.113.11"}
     )
     assert response.status_code == 200, response.text
+
+
+def test_auth_anon_rate_limit_setting(client, monkeypatch) -> None:
+    """AUTH_ANON_RATE_LIMIT_PER_MIN controls the anonymous-auth limit."""
+    monkeypatch.delenv("AUTH_ANON_RATE_LIMIT_PER_MIN", raising=False)
+    assert Settings(env="test", graph_path="").auth_anon_rate_limit_per_min == 20
+
+    monkeypatch.setenv("AUTH_ANON_RATE_LIMIT_PER_MIN", "7")
+    assert Settings(env="test", graph_path="").auth_anon_rate_limit_per_min == 7
+
+    monkeypatch.setattr(settings, "auth_anon_rate_limit_per_min", 2)
+    headers = {"X-Forwarded-For": "203.0.113.12"}
+    for attempt in range(2):
+        response = client.post("/auth/anonymous", headers=headers)
+        assert response.status_code == 200, f"attempt {attempt}: {response.text}"
+
+    response = client.post("/auth/anonymous", headers=headers)
+    assert response.status_code == 429, response.text
+    assert "Too many" in response.json()["detail"]
 
 
 def test_public_invite_rate_limit_per_client_ip(client, pg, host) -> None:
