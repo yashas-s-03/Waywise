@@ -1,14 +1,26 @@
 import { apiErrorFromBody, invalidResponseError, networkError } from "@/lib/api/errors";
-import { getJwtExpiryMs, getJwtUserId } from "@/lib/auth/jwt";
 import {
+  getJwtAuthTimeMs,
+  getJwtExpiryMs,
+  getJwtUserId,
+} from "@/lib/auth/jwt";
+import {
+  clearStoredIdentity,
   clearStoredToken,
-  getSessionStorage,
+  getLocalStorage,
   readStoredToken,
   type TokenStorage,
   writeStoredToken,
 } from "@/lib/auth/storage";
 
 export const DEFAULT_REFRESH_LEAD_MS = 5 * 60 * 1000;
+export const MAX_PERSISTED_AUTH_AGE_MS = 24 * 60 * 60 * 1000;
+
+const REFRESH_ERROR_CODES_CLEARING_TOKEN = new Set([
+  "auth_max_exceeded",
+  "unknown_user",
+  "invalid_signature",
+]);
 
 export interface AuthManagerOptions {
   baseUrl: string;
@@ -63,9 +75,10 @@ function parseAuthResponse(value: unknown): AuthResponse {
 /**
  * Anonymous JWT session manager.
  *
- * The token is held in memory; sessionStorage is only a reload fallback.
- * Refresh runs proactively about 5 minutes before expiry and on demand once
- * after a 401. Token values are never logged.
+ * The token is held in memory; localStorage is only a shared reload/restart
+ * fallback, capped at 24 hours from `auth_time`. Refresh runs proactively
+ * about 5 minutes before expiry and on demand once after a 401. Token values
+ * are never logged.
  */
 export class AuthManager {
   private readonly baseUrl: string;
@@ -87,7 +100,7 @@ export class AuthManager {
       ((input: RequestInfo | URL, init?: RequestInit) =>
         globalThis.fetch(input, init));
     this.storage =
-      options.storage === undefined ? getSessionStorage() : options.storage;
+      options.storage === undefined ? getLocalStorage() : options.storage;
     this.now = options.now ?? (() => Date.now());
     this.refreshLeadMs = options.refreshLeadMs ?? DEFAULT_REFRESH_LEAD_MS;
   }
@@ -149,6 +162,14 @@ export class AuthManager {
     this.notify();
   }
 
+  /** Leave the session: clear identity and the last-session pointer. */
+  leave(): void {
+    this.token = null;
+    this.clearTimer();
+    clearStoredIdentity(this.storage);
+    this.notify();
+  }
+
   dispose(): void {
     this.clearTimer();
     this.listeners.clear();
@@ -159,7 +180,13 @@ export class AuthManager {
     this.loaded = true;
     const stored = readStoredToken(this.storage);
     if (!stored) return;
-    if (getJwtUserId(stored) === null || getJwtExpiryMs(stored) === null) {
+    const authTime = getJwtAuthTimeMs(stored);
+    if (
+      getJwtUserId(stored) === null ||
+      getJwtExpiryMs(stored) === null ||
+      authTime === null ||
+      this.now() - authTime > MAX_PERSISTED_AUTH_AGE_MS
+    ) {
       clearStoredToken(this.storage);
       return;
     }
@@ -274,7 +301,11 @@ export class AuthManager {
           response.status,
           await readResponseBody(response),
         );
-        if (response.status === 401 && this.token === current) {
+        if (
+          this.token === current &&
+          (response.status === 401 ||
+            REFRESH_ERROR_CODES_CLEARING_TOKEN.has(error.code))
+        ) {
           this.clear();
         }
         throw error;
