@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
+import { getLocalStorage, writeLastSessionId } from "@/lib/auth/storage";
 import { userErrorMessage } from "@/lib/errors";
 import { useSessionRealtime } from "@/lib/realtime/use-session-realtime";
 import { getWebClient } from "@/lib/web-client";
@@ -20,6 +22,7 @@ type Bootstrap =
   | { status: "error"; message: string };
 
 export function SessionView({ sessionId }: { sessionId: string }) {
+  const router = useRouter();
   const [bootstrap, setBootstrap] = useState<Bootstrap>({ status: "loading" });
   const ready = bootstrap.status === "ready";
   const realtime = useSessionRealtime(ready ? sessionId : null);
@@ -48,6 +51,7 @@ export function SessionView({ sessionId }: { sessionId: string }) {
           });
           return;
         }
+        writeLastSessionId(getLocalStorage(), session.id);
         setBootstrap({ status: "ready", role });
       } catch (error) {
         if (!cancelled) {
@@ -86,8 +90,13 @@ export function SessionView({ sessionId }: { sessionId: string }) {
             note: input.note,
           }),
         ),
+      leaveSession: () => {
+        const client = getWebClient();
+        client.auth.leave();
+        router.replace("/");
+      },
     };
-  }, [sessionId, resync]);
+  }, [sessionId, resync, router]);
 
   if (bootstrap.status === "loading") {
     return (

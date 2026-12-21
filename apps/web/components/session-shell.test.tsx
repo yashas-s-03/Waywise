@@ -22,6 +22,7 @@ function makeHandlers(): SessionActionHandlers {
     declineProposal: vi.fn().mockResolvedValue(undefined),
     setAutoAccept: vi.fn().mockResolvedValue(undefined),
     createProposal: vi.fn().mockResolvedValue(undefined),
+    leaveSession: vi.fn(),
   };
 }
 
@@ -199,6 +200,17 @@ describe("SessionShell guest decisions", () => {
     expect(
       screen.queryByRole("button", { name: "Accept" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows a visible Leave session action and invokes the handler", async () => {
+    const user = userEvent.setup();
+    const handlers = makeHandlers();
+    render(<SessionShell {...makeProps({ handlers })} />);
+
+    const leave = screen.getByRole("button", { name: "Leave session" });
+    expect(leave).toBeVisible();
+    await user.click(leave);
+    expect(handlers.leaveSession).toHaveBeenCalledTimes(1);
   });
 
   it("lets the host create a proposal and does not show guest controls", async () => {

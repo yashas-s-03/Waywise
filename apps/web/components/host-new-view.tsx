@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 
 import type { InviteResponse, SessionResponse } from "@/lib/api/types";
+import { getLocalStorage, writeLastSessionId } from "@/lib/auth/storage";
 import { userErrorMessage } from "@/lib/errors";
 import { formatExpiry } from "@/lib/format";
 import { buildInviteUrl } from "@/lib/invite";
@@ -34,6 +35,7 @@ export function HostNewView() {
       const client = getWebClient();
       const session = await client.api.createSession();
       const invite = await client.api.createInvite(session.id);
+      writeLastSessionId(getLocalStorage(), session.id);
       const inviteUrl = buildInviteUrl(window.location.origin, invite.token);
       setState({ status: "ready", session, invite, inviteUrl });
     } catch (err) {

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import type { InvitePublicResponse } from "@/lib/api/types";
+import { getLocalStorage, writeLastSessionId } from "@/lib/auth/storage";
 import { userErrorMessage } from "@/lib/errors";
 import { getWebClient } from "@/lib/web-client";
 
@@ -30,9 +31,21 @@ export function JoinView({ token }: { token: string }) {
       try {
         const client = getWebClient();
         const preview = await client.api.getInvitePublic(token);
-        if (!cancelled) {
-          setPreviewState({ status: "ready", preview });
+        if (cancelled) return;
+        if (client.auth.getTokenSync() !== null) {
+          try {
+            await client.api.getSession(preview.session_id);
+            if (cancelled) return;
+            writeLastSessionId(getLocalStorage(), preview.session_id);
+            router.replace(`/s/${encodeURIComponent(preview.session_id)}`);
+            return;
+          } catch {
+            if (cancelled) return;
+            // Existing identity is not a member of this session (403/404),
+            // or the check failed; show the normal preview/join flow.
+          }
         }
+        setPreviewState({ status: "ready", preview });
       } catch (error) {
         if (!cancelled) {
           setPreviewState({ status: "error", message: userErrorMessage(error) });
@@ -52,6 +65,7 @@ export function JoinView({ token }: { token: string }) {
     try {
       const client = getWebClient();
       await client.api.joinSession(sessionId, token);
+      writeLastSessionId(getLocalStorage(), sessionId);
       router.replace(`/s/${encodeURIComponent(sessionId)}`);
     } catch (error) {
       setJoinError(userErrorMessage(error));

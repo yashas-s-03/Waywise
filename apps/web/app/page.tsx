@@ -1,5 +1,7 @@
 import Link from "next/link";
 
+import { ReturnToSession } from "@/components/return-to-session";
+
 export default function Home() {
   return (
     <main className="mx-auto flex min-h-[70vh] w-full max-w-2xl flex-col justify-center gap-6 px-4 py-12">
@@ -14,13 +16,14 @@ export default function Home() {
           turn-by-turn navigation yet.
         </p>
       </div>
-      <div>
+      <div className="flex flex-wrap gap-4">
         <Link
           href="/host/new"
           className="inline-flex items-center justify-center rounded-lg bg-sky-700 px-5 py-3 text-base font-medium text-white hover:bg-sky-800"
         >
           Start a session
         </Link>
+        <ReturnToSession />
       </div>
     </main>
   );

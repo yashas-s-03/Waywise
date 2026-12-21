@@ -23,6 +23,7 @@ export interface SessionActionHandlers {
   declineProposal: (proposalId: string) => Promise<void>;
   setAutoAccept: (enabled: boolean) => Promise<void>;
   createProposal: (input: ProposalFormInput) => Promise<void>;
+  leaveSession: () => void;
 }
 
 export interface SessionShellProps {
@@ -179,9 +180,18 @@ export function SessionShell({
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
             Session
           </h1>
-          <p className="rounded-full bg-slate-200 px-3 py-1 text-sm font-medium text-slate-800">
-            You are the {meta.roleLabel.toLowerCase()}
-          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="rounded-full bg-slate-200 px-3 py-1 text-sm font-medium text-slate-800">
+              You are the {meta.roleLabel.toLowerCase()}
+            </p>
+            <button
+              type="button"
+              onClick={() => handlers.leaveSession()}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 hover:bg-slate-50"
+            >
+              Leave session
+            </button>
+          </div>
         </div>
         <dl className="grid grid-cols-1 gap-2 text-sm text-slate-700 sm:grid-cols-3">
           <div>
