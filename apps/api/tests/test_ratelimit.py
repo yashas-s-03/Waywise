@@ -10,7 +10,11 @@ periodic cleanup pass.
 """
 
 import time
+import uuid
 
+import jwt as pyjwt
+
+from app.core.config import settings
 from app.core.rate_limit import (
     RateLimiter,
     client_ip_from_request,
@@ -36,6 +40,42 @@ def test_auth_rate_limit_per_client_ip(client) -> None:
         "/auth/anonymous", headers={"X-Forwarded-For": "203.0.113.11"}
     )
     assert response.status_code == 200, response.text
+
+
+def test_refresh_rate_limit_per_client_ip(client) -> None:
+    """21st POST /auth/refresh from one IP is rejected; another IP is unaffected."""
+    now = int(time.time())
+    token = pyjwt.encode(
+        {
+            "sub": str(uuid.uuid4()),
+            "iat": now,
+            "exp": now + 300,
+            "auth_time": now,
+        },
+        settings.jwt_secret,
+        algorithm="HS256",
+    )
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "X-Forwarded-For": "203.0.113.20",
+    }
+    for attempt in range(20):
+        response = client.post("/auth/refresh", headers=headers)
+        assert response.status_code == 401, f"attempt {attempt}: {response.text}"
+        assert response.json()["detail"]["code"] == "unknown_user"
+
+    response = client.post("/auth/refresh", headers=headers)
+    assert response.status_code == 429, response.text
+    assert "Too many" in response.json()["detail"]
+
+    response = client.post(
+        "/auth/refresh",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "X-Forwarded-For": "203.0.113.21",
+        },
+    )
+    assert response.status_code == 401, response.text
 
 
 def test_forwarded_for_is_ignored_from_untrusted_peer() -> None:

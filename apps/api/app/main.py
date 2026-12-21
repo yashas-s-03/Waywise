@@ -89,12 +89,20 @@ def create_app() -> FastAPI:
     # X-Forwarded-For. Protects /auth/anonymous from brute-force abuse.
     @app.middleware("http")
     async def auth_rate_limit_middleware(request: Request, call_next):
-        if request.method == "POST" and request.url.path == "/auth/anonymous":
+        if request.method == "POST" and request.url.path in {
+            "/auth/anonymous",
+            "/auth/refresh",
+        }:
             peer_ip = request.client.host if request.client else None
             client_ip = client_ip_from_request(
                 peer_ip, request.headers, settings.trusted_proxies
             )
-            if not auth_rate_limiter.is_allowed(f"auth:{client_ip}"):
+            bucket = (
+                f"auth:{client_ip}"
+                if request.url.path == "/auth/anonymous"
+                else f"refresh:{client_ip}"
+            )
+            if not auth_rate_limiter.is_allowed(bucket):
                 return JSONResponse(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     content={"detail": "Too many authentication attempts. Try again later."},

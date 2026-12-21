@@ -235,6 +235,11 @@ The API image does not include a built `data/graph.npz`; non-test starts need
   CLI is not installed in this environment, so the script uses podman and
   `docker compose config/up` remains unverified. The API image builds and
   imports the app under `python:3.14-slim` using podman.
+- Bearer tokens can be used (or refreshed) for up to 24 hours from the
+  original anonymous authentication via `JWT_AUTH_MAX_MINUTES`, with a 24-hour
+  grace after the 30-minute access-token expiry. There is no server-side
+  revocation/logout list, so a stolen token stays usable until the absolute
+  cap; shorter caps shrink that window.
 - Python 3.14 is used throughout (3.14.10 local, 3.14.11 in the rebuilt
   image), because 3.12 is unavailable locally. This deviates from the earlier
   3.12 recommendation.

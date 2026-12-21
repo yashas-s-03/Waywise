@@ -54,4 +54,6 @@ jobs:
           DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5433/waywise_test
           JWT_SECRET: ci-test-secret-key-that-is-exactly-thirty-two-bytes!!
           JWT_EXPIRE_MINUTES: "30"
+          JWT_REFRESH_GRACE_MINUTES: "1440"
+          JWT_AUTH_MAX_MINUTES: "1440"
           INVITE_EXPIRE_MINUTES: "1440"

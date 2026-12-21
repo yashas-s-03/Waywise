@@ -1,5 +1,6 @@
 """Authentication, authorization matrix, JWT and OpenAPI contract tests."""
 
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -23,6 +24,13 @@ _FIXTURE_EDGE_ID = load_fixture_graph().edge_id(0)
 MATRIX: dict[tuple[str, str], dict[str, int]] = {
     ("POST", "/auth/anonymous"): {
         "anonymous": 200,
+        "outsider": 200,
+        "host": 200,
+        "guest": 200,
+        "revoked_guest": 200,
+    },
+    ("POST", "/auth/refresh"): {
+        "anonymous": 401,
         "outsider": 200,
         "host": 200,
         "guest": 200,
@@ -460,3 +468,190 @@ def test_token_for_unknown_user_rejected(client) -> None:
     )
     assert response.status_code == 401, response.text
     assert response.json()["detail"] == "Unknown user"
+
+
+def _sign_token(payload: dict[str, Any], secret: str | None = None) -> str:
+    return pyjwt.encode(
+        payload,
+        secret or settings.jwt_secret,
+        algorithm="HS256",
+    )
+
+
+def _refresh_headers(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_refresh_keeps_user_id_and_host_role(client, pg, host, guest) -> None:
+    session_id = seed_session(pg, host["id"], guest["id"])
+    response = client.post("/auth/refresh", headers=host["headers"])
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["user_id"] == host["id"]
+
+    payload = pyjwt.decode(data["token"], settings.jwt_secret, algorithms=["HS256"])
+    assert payload["sub"] == host["id"]
+    assert payload["exp"] - payload["iat"] == settings.jwt_expire_minutes * 60
+    assert payload["auth_time"] <= payload["iat"]
+
+    refreshed = _refresh_headers(data["token"])
+    response = client.post(f"/sessions/{session_id}/invites", headers=refreshed)
+    assert response.status_code == 200, response.text
+    response = client.get(f"/sessions/{session_id}", headers=refreshed)
+    assert response.status_code == 200, response.text
+    assert response.json()["host_id"] == host["id"]
+
+
+def test_refresh_keeps_guest_role(client, pg, host, guest) -> None:
+    session_id = seed_session(pg, host["id"], guest["id"])
+    response = client.post("/auth/refresh", headers=guest["headers"])
+    assert response.status_code == 200, response.text
+    assert response.json()["user_id"] == guest["id"]
+
+    response = client.put(
+        f"/sessions/{session_id}/settings/auto-accept",
+        headers=_refresh_headers(response.json()["token"]),
+        json={"auto_accept_host_proposals": True},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["auto_accept_host_proposals"] is True
+
+
+def test_refresh_accepts_recently_expired_token_within_grace(client, pg) -> None:
+    user_id = str(uuid.uuid4())
+    pg.execute(
+        "INSERT INTO users (id, created_at) VALUES (%s, now())",
+        (uuid.UUID(user_id),),
+    )
+    now = int(time.time())
+    token = _sign_token(
+        {
+            "sub": user_id,
+            "iat": now - 120,
+            "exp": now - 60,
+            "auth_time": now - 120,
+        }
+    )
+    response = client.post("/auth/refresh", headers=_refresh_headers(token))
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["user_id"] == user_id
+    payload = pyjwt.decode(data["token"], settings.jwt_secret, algorithms=["HS256"])
+    assert payload["auth_time"] == now - 120
+
+
+def test_refresh_rejects_bad_signature_without_reading_claims(client) -> None:
+    now = int(time.time())
+    # No auth_time claim: signature verification must fail first.
+    token = _sign_token(
+        {"sub": str(uuid.uuid4()), "iat": now, "exp": now + 300},
+        secret="a-different-secret-that-is-at-least-32-bytes!",
+    )
+    response = client.post("/auth/refresh", headers=_refresh_headers(token))
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"] == {
+        "code": "invalid_signature",
+        "message": "Token signature is invalid",
+    }
+
+
+def test_refresh_rejects_unknown_user(client) -> None:
+    now = int(time.time())
+    token = _sign_token(
+        {
+            "sub": str(uuid.uuid4()),
+            "iat": now,
+            "exp": now + 300,
+            "auth_time": now,
+        }
+    )
+    response = client.post("/auth/refresh", headers=_refresh_headers(token))
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"]["code"] == "unknown_user"
+
+
+def test_refresh_rejects_missing_auth_time(client) -> None:
+    now = int(time.time())
+    token = _sign_token(
+        {"sub": str(uuid.uuid4()), "iat": now, "exp": now + 300}
+    )
+    response = client.post("/auth/refresh", headers=_refresh_headers(token))
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"] == {
+        "code": "missing_auth_time",
+        "message": "Token is missing auth_time; authenticate again",
+    }
+
+
+def test_refresh_rejects_expired_beyond_grace(client) -> None:
+    now = int(time.time())
+    user_id = str(uuid.uuid4())
+    token = _sign_token(
+        {
+            "sub": user_id,
+            "iat": now,
+            "exp": now - settings.jwt_refresh_grace_minutes * 60 - 60,
+            "auth_time": now,
+        }
+    )
+    response = client.post("/auth/refresh", headers=_refresh_headers(token))
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"]["code"] == "token_expired"
+
+
+def test_refresh_rejects_auth_time_beyond_absolute_cap(client) -> None:
+    now = int(time.time())
+    user_id = str(uuid.uuid4())
+    token = _sign_token(
+        {
+            "sub": user_id,
+            "iat": now,
+            "exp": now + 300,
+            "auth_time": now - settings.jwt_auth_max_minutes * 60 - 60,
+        }
+    )
+    response = client.post("/auth/refresh", headers=_refresh_headers(token))
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"]["code"] == "auth_max_exceeded"
+
+
+def test_refresh_rejects_missing_or_malformed_token(client) -> None:
+    response = client.post("/auth/refresh")
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"]["code"] == "missing_token"
+
+    response = client.post("/auth/refresh", headers=_refresh_headers("not-a-jwt"))
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"]["code"] == "invalid_token"
+
+
+def test_refresh_preserves_original_auth_time_until_absolute_cap(
+    client, pg, monkeypatch
+) -> None:
+    now = int(time.time())
+    user_id = str(uuid.uuid4())
+    pg.execute(
+        "INSERT INTO users (id, created_at) VALUES (%s, now())",
+        (uuid.UUID(user_id),),
+    )
+    original_auth_time = now - 100 * 60
+    token = _sign_token(
+        {
+            "sub": user_id,
+            "iat": now - 120,
+            "exp": now + 300,
+            "auth_time": original_auth_time,
+        }
+    )
+    response = client.post("/auth/refresh", headers=_refresh_headers(token))
+    assert response.status_code == 200, response.text
+    refreshed = response.json()["token"]
+    payload = pyjwt.decode(refreshed, settings.jwt_secret, algorithms=["HS256"])
+    assert payload["auth_time"] == original_auth_time
+
+    # Lower the cap below the original authentication age. A refresh that
+    # reset auth_time to "now" would still succeed here; preserving it must fail.
+    monkeypatch.setattr(settings, "jwt_auth_max_minutes", 60)
+    response = client.post("/auth/refresh", headers=_refresh_headers(refreshed))
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"]["code"] == "auth_max_exceeded"

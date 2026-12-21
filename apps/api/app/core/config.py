@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     # No default on purpose: the app refuses to start without a real secret.
     jwt_secret: str = ""
     jwt_expire_minutes: int = 30
+    # Refresh grace for tokens that have already expired, and absolute cap
+    # measured from the original authentication time (auth_time claim).
+    jwt_refresh_grace_minutes: int = Field(default=1440, ge=0)
+    jwt_auth_max_minutes: int = Field(default=1440, ge=1)
     invite_expire_minutes: int = 1440
     cors_origins: Annotated[list[str], NoDecode, BeforeValidator(_parse_str_list)] = [
         "http://localhost:3000"
