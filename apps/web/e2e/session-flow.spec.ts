@@ -236,3 +236,72 @@ test("guest declines a live proposal and the host sees it as declined", async ({
     await guestContext.close();
   }
 });
+
+test("guest keeps the role in a new tab and reopening the old invite returns to the session", async ({
+  browser,
+}) => {
+  const hostContext = await browser.newContext({
+    baseURL: "http://localhost:3000",
+  });
+  const guestContext = await browser.newContext({
+    baseURL: "http://localhost:3000",
+  });
+  const hostPage = await hostContext.newPage();
+  const guestPage = await guestContext.newPage();
+  const guestNewTab = await guestContext.newPage();
+
+  const errors: string[] = [];
+  for (const page of [hostPage, guestPage, guestNewTab]) {
+    page.on("pageerror", (error) => errors.push(String(error)));
+  }
+
+  try {
+    await hostPage.goto("/host/new");
+    await hostPage.getByRole("button", { name: "Create session" }).click();
+    const inviteUrl = await hostPage.getByLabel("Invite link").inputValue();
+
+    await guestPage.goto(inviteUrl);
+    await guestPage.getByRole("button", { name: "Join session" }).click();
+    await expect(guestPage).toHaveURL(/\/s\/[0-9a-f-]+$/);
+    const sessionUrl = guestPage.url();
+    expect(sessionUrl).not.toContain("/join/");
+    await expect(guestPage.getByText("You are the guest")).toBeVisible();
+
+    // A new page in the same browser context shares the localStorage identity.
+    await guestNewTab.goto(sessionUrl);
+    await expect(guestNewTab.getByText("You are the guest")).toBeVisible();
+    await expect(
+      guestNewTab.locator('[data-connection="live"]'),
+    ).toBeVisible();
+    await expect(
+      guestNewTab.getByText("You do not have access to this session."),
+    ).toHaveCount(0);
+
+    // The landing page offers to return to the last valid session.
+    await guestNewTab.goto("/");
+    const returnLink = guestNewTab.getByRole("link", {
+      name: "Return to your session",
+    });
+    await expect(returnLink).toBeVisible();
+    await returnLink.click();
+    await expect(guestNewTab).toHaveURL(sessionUrl);
+    await expect(guestNewTab.getByText("You are the guest")).toBeVisible();
+
+    // Re-opening the original invite URL redirects an existing member to the
+    // session without showing the join flow or an error.
+    await guestNewTab.goto(inviteUrl);
+    await expect(guestNewTab).toHaveURL(sessionUrl);
+    await expect(guestNewTab.getByText("You are the guest")).toBeVisible();
+    await expect(
+      guestNewTab.getByRole("button", { name: "Join session" }),
+    ).toHaveCount(0);
+    await expect(
+      guestNewTab.getByText("You do not have access to this session."),
+    ).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  } finally {
+    await hostContext.close();
+    await guestContext.close();
+  }
+});
