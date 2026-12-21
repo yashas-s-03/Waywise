@@ -43,13 +43,13 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: waywise_test
+          POSTGRES_PASSWORD: waywise_test
           POSTGRES_DB: waywise_test
         ports:
           - "5433:5432"
         options: >-
-          --health-cmd "pg_isready -U postgres -d waywise_test"
+          --health-cmd "pg_isready -U waywise_test -d waywise_test"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -63,7 +63,7 @@ jobs:
       - run: mypy app
       - run: pytest -q --timeout=30
         env:
-          DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5433/waywise_test
+          DATABASE_URL: postgresql+asyncpg://waywise_test:waywise_test@localhost:5433/waywise_test
           JWT_SECRET: ci-test-secret-key-that-is-exactly-thirty-two-bytes!!
           JWT_EXPIRE_MINUTES: "30"
           JWT_REFRESH_GRACE_MINUTES: "1440"
