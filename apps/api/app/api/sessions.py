@@ -68,6 +68,18 @@ async def join_session(
     session = await crud.get_session_by_id(db, uuid.UUID(session_id))
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    invite = await crud.get_invite_by_token(db, join.invite_token)
+    if (
+        invite is not None
+        and invite.session_id == session.id
+        and not invite.revoked
+        and invite.claimed
+        and invite.claimed_by == current_user.id
+        and session.guest_id == current_user.id
+    ):
+        # Idempotent retry by the guest who already claimed this invite:
+        # return the same session body without claiming or auditing again.
+        return session_to_response(session)
     try:
         await crud.claim_invite(db, join.invite_token, session.id, current_user.id)
     except LookupError as exc:

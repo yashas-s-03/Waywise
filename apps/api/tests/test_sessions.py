@@ -54,6 +54,102 @@ def test_join_requires_authentication(client, pg, host) -> None:
     assert response.status_code == 401, response.text
 
 
+def test_join_is_idempotent_for_the_same_guest(client, pg, host, guest) -> None:
+    session_id = _create_session(client, host)["id"]
+    invite = _create_invite(client, host, session_id)
+
+    first = client.post(
+        f"/sessions/{session_id}/join",
+        json={"invite_token": invite["token"]},
+        headers=guest["headers"],
+    )
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    assert first_body["guest_id"] == guest["id"]
+
+    repeat = client.post(
+        f"/sessions/{session_id}/join",
+        json={"invite_token": invite["token"]},
+        headers=guest["headers"],
+    )
+    assert repeat.status_code == 200, repeat.text
+    assert repeat.json() == first_body
+
+    audit_rows = pg.execute(
+        "SELECT actor_id FROM audit_events WHERE action = 'session.join'"
+    ).fetchall()
+    assert len(audit_rows) == 1
+    assert str(audit_rows[0]["actor_id"]) == guest["id"]
+
+    invite_row = pg.execute(
+        "SELECT claimed, claimed_by FROM invites WHERE id = %s",
+        (uuid.UUID(invite["invite_id"]),),
+    ).fetchone()
+    assert invite_row is not None
+    assert invite_row["claimed"] is True
+    assert str(invite_row["claimed_by"]) == guest["id"]
+
+
+def test_join_repeat_still_rejects_another_user(client, pg, host, guest, outsider) -> None:
+    session_id = _create_session(client, host)["id"]
+    invite = _create_invite(client, host, session_id)
+
+    first = client.post(
+        f"/sessions/{session_id}/join",
+        json={"invite_token": invite["token"]},
+        headers=guest["headers"],
+    )
+    assert first.status_code == 200, first.text
+
+    repeat_by_guest = client.post(
+        f"/sessions/{session_id}/join",
+        json={"invite_token": invite["token"]},
+        headers=guest["headers"],
+    )
+    assert repeat_by_guest.status_code == 200, repeat_by_guest.text
+
+    for other in (outsider, host):
+        response = client.post(
+            f"/sessions/{session_id}/join",
+            json={"invite_token": invite["token"]},
+            headers=other["headers"],
+        )
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"] == "Invite already claimed"
+
+
+def test_join_rejects_invite_for_a_different_session_even_when_guest_of_both(
+    client, pg, host, guest
+) -> None:
+    session_a = _create_session(client, host)["id"]
+    invite_a = _create_invite(client, host, session_a)
+    session_b = _create_session(client, host)["id"]
+    invite_b = _create_invite(client, host, session_b)
+
+    response = client.post(
+        f"/sessions/{session_a}/join",
+        json={"invite_token": invite_a["token"]},
+        headers=guest["headers"],
+    )
+    assert response.status_code == 200, response.text
+    response = client.post(
+        f"/sessions/{session_b}/join",
+        json={"invite_token": invite_b["token"]},
+        headers=guest["headers"],
+    )
+    assert response.status_code == 200, response.text
+
+    # The guest already belongs to both sessions and claimed invite A, but
+    # invite A must still be rejected when posted to session B.
+    response = client.post(
+        f"/sessions/{session_b}/join",
+        json={"invite_token": invite_a["token"]},
+        headers=guest["headers"],
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "Invite does not belong to this session"
+
+
 def test_join_succeeds_and_takeover_is_prevented(client, pg, host, guest, outsider) -> None:
     session_id = seed_session(pg, host["id"])
     invite = _create_invite(client, host, session_id)
