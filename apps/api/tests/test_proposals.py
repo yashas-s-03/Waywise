@@ -332,6 +332,40 @@ def test_proposal_explicit_blocked_edge_and_closure_toggle(client, pg, host) -> 
         assert response.json()["detail"]["code"] == "validation_error"
 
 
+def test_active_closures_expanding_past_blocked_edge_cap_return_422(
+    client, pg, host, monkeypatch
+) -> None:
+    session_id = seed_session(pg, host["id"])
+    graph = load_fixture_graph()
+    first = _closure(client, session_id, host, graph.edge_id(2), label="first")
+    second = _closure(client, session_id, host, graph.edge_id(4), label="second")
+    active_edges = {*first["edge_ids"], *second["edge_ids"]}
+    assert len(active_edges) > 1
+    cap = len(active_edges) - 1
+    monkeypatch.setattr(settings, "route_max_blocked_edges", cap)
+
+    response = client.post(
+        f"/sessions/{session_id}/proposals",
+        headers=host["headers"],
+        json=_proposal_body(use_closures=True),
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == {
+        "code": "validation_error",
+        "message": f"At most {cap} blocked edges are allowed",
+    }
+    assert pg.execute("SELECT count(*) AS n FROM proposals").fetchone()["n"] == 0
+
+    # The same request succeeds when active closures are excluded.
+    without_closures = client.post(
+        f"/sessions/{session_id}/proposals",
+        headers=host["headers"],
+        json=_proposal_body(use_closures=False),
+    )
+    assert without_closures.status_code == 200, without_closures.text
+    assert without_closures.json()["blocked_edge_ids"] == []
+
+
 def test_proposal_with_closure_routes_around_closed_edge_both_directions(
     client, pg, host, guest
 ) -> None:

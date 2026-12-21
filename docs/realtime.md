@@ -25,6 +25,30 @@ An outsider or non-member is rejected with `{"type":"error","code":"forbidden",
 is rejected with `session_not_found`. Server errors use
 `{"type":"error","code":"...","message":"..."}`.
 
+## Versioning, snapshots, and resync
+
+- `sessions.version` starts at `1` and is incremented inside the same SQL
+  transaction as each state change (closure create/remove, proposal create or
+  transition, settings update, observed expiry). Every message carries the
+  resulting session version; several messages produced by one transaction
+  (for example a superseded proposal update followed by the new
+  `proposal.created`) share that version and are delivered in order.
+- A `snapshot` is the authoritative full state for a session at its current
+  version. Reconnecting always produces a fresh snapshot, and the server sends
+  no event history replay.
+- Clients must treat versions per session as monotonic: ignore duplicate or
+  stale events and snapshots older than the state they already have, and apply
+  at most one version ahead. On a version gap, a missing snapshot, or a
+  connection loss the client marks state non-live and resyncs through REST
+  (`GET /sessions/{id}`, `GET /sessions/{id}/closures`, and
+  `GET /sessions/{id}/proposals/current`), then reconnects for a fresh
+  snapshot. A REST resync with a stale version is ignored. State is shown as
+  live again only after a fresh snapshot arrives.
+- Observed expiry can bump the version when a client connects or reads state;
+  those clients receive the resulting `proposal.updated` (`status:
+  "expired"`) after the snapshot or triggering response, never before the
+  transaction commits.
+
 The existing control messages remain available: client `ping` receives
 `pong`, and the guest may send `guest_position` (`lat`, `lng`, `version`),
 which is fanned out to members as a `guest_position` message. Commands that

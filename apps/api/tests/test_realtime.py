@@ -323,3 +323,44 @@ def test_failed_transaction_emits_no_event(
         assert session_row["version"] == 1
         assert session_row["proposal_seq"] == 0
         _assert_no_message(guest_ws)
+
+
+def test_reconnect_snapshot_has_latest_version_and_events_continue(
+    client, pg, host, guest
+) -> None:
+    session_id = seed_session(pg, host["id"], guest["id"])
+    edge_id = load_fixture_graph().edge_id(0)
+    closure = _create_closure(client, session_id, host, edge_id)
+
+    with client.websocket_connect(f"/ws/sessions/{session_id}") as guest_ws:
+        snapshot = _authenticate(guest_ws, guest["id"])
+        assert snapshot["version"] == 2
+        assert snapshot["closures"] == [closure]
+
+        proposal = _create_proposal(client, session_id, host, note="first")
+        event = guest_ws.receive_json()
+        assert event["type"] == "proposal.created"
+        assert event["version"] == 3
+        assert event["proposal"]["id"] == proposal["id"]
+
+    accepted = client.post(
+        f"/sessions/{session_id}/proposals/{proposal['id']}/accept",
+        headers=guest["headers"],
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["status"] == "accepted"
+
+    with client.websocket_connect(f"/ws/sessions/{session_id}") as guest_ws:
+        snapshot = _authenticate(guest_ws, guest["id"])
+        assert snapshot["type"] == "snapshot"
+        assert snapshot["version"] == 4
+        assert snapshot["closures"] == [closure]
+        assert snapshot["pending_proposal"] is None
+        assert snapshot["accepted_proposal"]["id"] == proposal["id"]
+        assert snapshot["accepted_proposal"]["status"] == "accepted"
+
+        second = _create_proposal(client, session_id, host, note="second")
+        event = guest_ws.receive_json()
+        assert event["type"] == "proposal.created"
+        assert event["version"] == 5
+        assert event["proposal"]["id"] == second["id"]

@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from app.core.config import Settings, settings
 from app.main import create_app
 from app.routing.builder import GraphBuilder
-from app.routing.errors import RouteTimeoutError
+from app.routing.errors import RouteTimeoutError, UnknownEdgeError
 from app.routing.execution import (
     InProcessBackend,
     ProcessPoolBackend,
@@ -657,6 +657,44 @@ def test_process_pool_backend_routes_snaps_and_times_out() -> None:
                     origin, destination, deadline_s=1e-9
                 )
             assert exc_info.value.code == "route_timeout"
+        finally:
+            await service.stop()
+
+    asyncio.run(scenario())
+
+
+def test_process_pool_backend_expands_edges_and_preserves_unknown_edge_error() -> None:
+    graph = load_fixture_graph()
+    two_way = next(
+        graph.edge_id(idx)
+        for idx in range(graph.num_edges)
+        if graph.reverse_edge_ids(graph.edge_id(idx))
+    )
+    one_way = next(
+        graph.edge_id(idx)
+        for idx in range(graph.num_edges)
+        if not graph.reverse_edge_ids(graph.edge_id(idx))
+    )
+    expected_two_way = (two_way, *graph.reverse_edge_ids(two_way))
+
+    async def scenario() -> None:
+        service = RoutingService(
+            ProcessPoolBackend(str(FIXTURE_PATH), workers=1),
+            max_concurrency=1,
+        )
+        await service.start()
+        try:
+            expanded = await service.expand_edges(
+                [two_way, two_way], deadline_s=2.0
+            )
+            assert expanded == expected_two_way
+            assert await service.expand_edges(
+                [one_way], deadline_s=2.0
+            ) == (one_way,)
+
+            with pytest.raises(UnknownEdgeError) as exc_info:
+                await service.expand_edges(["999999:1:2:0"], deadline_s=2.0)
+            assert exc_info.value.code == "unknown_edge"
         finally:
             await service.stop()
 
