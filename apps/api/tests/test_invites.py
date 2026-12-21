@@ -100,6 +100,14 @@ def test_public_invite_leaks_no_location_or_route_data(client, pg, host) -> None
     data = response.json()
     assert set(data) == {"host_display_name", "purpose", "session_id"}
     assert data["session_id"] == session_id
+    # The preview must never expose the host's internal user id.
+    assert data["host_display_name"] != host["id"]
+    try:
+        uuid.UUID(data["host_display_name"])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("host_display_name must not be a user id or UUID")
     for forbidden in (
         "lat",
         "lng",

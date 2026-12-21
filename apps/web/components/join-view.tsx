@@ -109,13 +109,10 @@ export function JoinView({ token }: { token: string }) {
               Invitation details
             </h2>
             <p className="mt-1 text-sm text-slate-700">
-              Host:{" "}
-              <span className="break-all font-medium">
+              <span className="font-medium">
                 {previewState.preview.host_display_name}
-              </span>
-            </p>
-            <p className="text-sm text-slate-700">
-              Purpose: {previewState.preview.purpose}
+              </span>{" "}
+              {previewState.preview.purpose}.
             </p>
           </div>
 

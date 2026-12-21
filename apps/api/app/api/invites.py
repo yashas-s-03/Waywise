@@ -130,6 +130,6 @@ async def get_invite_public(
         raise _invite_not_found()
     return InvitePublicResponse(
         session_id=str(session.id),
-        host_display_name=str(session.host_id),
+        host_display_name="Your host",
         purpose="wants to guide your route",
     )

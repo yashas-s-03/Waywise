@@ -39,7 +39,9 @@ test("host creates a session and the guest receives and accepts a live proposal"
     await expect(hostPage.getByText(/Invite expires/)).toBeVisible();
 
     await guestPage.goto(inviteUrl);
-    await expect(guestPage.getByText("Host:")).toBeVisible();
+    await expect(
+      guestPage.getByText("Your host wants to guide your route."),
+    ).toBeVisible();
     await expect(
       guestPage.getByText(
         "The host can propose route changes and road closures for this session. As the guest, you review proposals and choose to accept or decline them.",

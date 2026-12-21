@@ -22,8 +22,8 @@ vi.mock("@/lib/web-client", () => ({
 }));
 
 const preview = {
-  host_display_name: "Alex Host",
-  purpose: "Share a route plan and let a guest accept or decline changes.",
+  host_display_name: "Your host",
+  purpose: "wants to guide your route",
   session_id: "session-1",
 };
 
@@ -47,9 +47,12 @@ describe("JoinView", () => {
     const user = userEvent.setup();
     render(<JoinView token="invite-token-123" />);
 
-    expect(await screen.findByText("Alex Host")).toBeInTheDocument();
     expect(
-      screen.getByText(new RegExp(preview.purpose)),
+      await screen.findByText(
+        (_, element) =>
+          element?.tagName === "P" &&
+          element.textContent === "Your host wants to guide your route.",
+      ),
     ).toBeInTheDocument();
     expect(screen.getByText(/no map, route editor/i)).toBeInTheDocument();
 
@@ -73,7 +76,11 @@ describe("JoinView", () => {
     );
     render(<JoinView token="invite-token-123" />);
 
-    await screen.findByText("Alex Host");
+    await screen.findByText(
+      (_, element) =>
+        element?.tagName === "P" &&
+        element.textContent === "Your host wants to guide your route.",
+    );
     await user.click(screen.getByRole("button", { name: "Join session" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
