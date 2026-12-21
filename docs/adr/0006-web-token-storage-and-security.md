@@ -71,8 +71,8 @@ script running on the same origin. The API is on a separate origin and uses
 ## Consequences
 
 - Reloads, new tabs, and browser restarts within the same browser profile keep
-  the identity until the 24-hour `auth_time` cap, logout via "Leave session",
-  or a refresh rejection. Tabs and windows in one profile share one anonymous
+  the identity until the 24-hour `auth_time` cap, sign-out via "Sign out on
+  this device", or a refresh rejection. Tabs and windows in one profile share one anonymous
   identity and one last-session pointer, so host/guest demos and manual tests
   must use separate browser profiles or a private window rather than two tabs.
 - Same-origin XSS can still steal a token until it expires or the absolute
@@ -100,10 +100,12 @@ script running on the same origin. The API is on a separate origin and uses
 - **Refresh cleanup:** stored tokens are deleted on refresh failures
   `auth_max_exceeded`, `unknown_user`, and `invalid_signature` (and the
   existing 401/expiry handling).
-- **Leave session:** the session shell exposes a visible "Leave session"
-  action that clears the stored token and last-session id and returns to `/`.
-  This is client-side only; the server-side token remains valid until its
-  `exp` / absolute auth cap because there is no revocation list.
+- **Sign out on this device:** the session shell exposes a visible "Sign out
+  on this device" action with a warning that the device cannot get back into
+  the session afterwards; it clears the stored token and last-session id and
+  returns to `/`. This is client-side only; the server-side token remains
+  valid until its `exp` / absolute auth cap because there is no revocation
+  list.
 - **Last-session pointer:** `waywise.lastSessionId` is saved when a member
   opens or joins a session. The landing page calls `GET /sessions/{id}` and
   shows "Return to your session" on 200, clearing the pointer on 403/404.
@@ -114,7 +116,7 @@ script running on the same origin. The API is on a separate origin and uses
   shared token). Demos and manual tests must use separate browser profiles or
   a private window; automated e2e uses separate browser contexts. Browser
   restarts within 24 hours retain the identity; wiping site data or pressing
-  "Leave session" starts fresh. The token is readable by any same-origin
+  "Sign out on this device" starts fresh. The token is readable by any same-origin
   script in any tab for up to the 24-hour cap; CSP/no-third-party-scripts
   remain the primary mitigations.
 - **Join idempotency:** `POST /sessions/{id}/join` by the same guest with the

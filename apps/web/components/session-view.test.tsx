@@ -81,12 +81,19 @@ afterEach(() => {
 });
 
 describe("SessionView", () => {
-  it("Leave session clears the stored token and last-session id and returns home", async () => {
+  it("Sign out on this device clears the stored token and last-session id and returns home", async () => {
     const user = userEvent.setup();
     render(<SessionView sessionId="session-1" />);
 
     await screen.findByText("You are the host");
-    await user.click(screen.getByRole("button", { name: "Leave session" }));
+    expect(
+      screen.getByText(
+        "This device cannot get back into the session afterwards.",
+      ),
+    ).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: "Sign out on this device" }),
+    );
 
     await waitFor(() => {
       expect(replace).toHaveBeenCalledWith("/");

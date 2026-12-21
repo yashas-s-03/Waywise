@@ -180,17 +180,23 @@ export function SessionShell({
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
             Session
           </h1>
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="rounded-full bg-slate-200 px-3 py-1 text-sm font-medium text-slate-800">
-              You are the {meta.roleLabel.toLowerCase()}
+          <div className="flex flex-col items-start gap-1 sm:items-end">
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="rounded-full bg-slate-200 px-3 py-1 text-sm font-medium text-slate-800">
+                You are the {meta.roleLabel.toLowerCase()}
+              </p>
+              <button
+                type="button"
+                onClick={() => handlers.leaveSession()}
+                aria-describedby="sign-out-warning"
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 hover:bg-slate-50"
+              >
+                Sign out on this device
+              </button>
+            </div>
+            <p id="sign-out-warning" className="text-xs text-slate-600">
+              This device cannot get back into the session afterwards.
             </p>
-            <button
-              type="button"
-              onClick={() => handlers.leaveSession()}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 hover:bg-slate-50"
-            >
-              Leave session
-            </button>
           </div>
         </div>
         <dl className="grid grid-cols-1 gap-2 text-sm text-slate-700 sm:grid-cols-3">

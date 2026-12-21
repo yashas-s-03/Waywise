@@ -202,14 +202,19 @@ describe("SessionShell guest decisions", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows a visible Leave session action and invokes the handler", async () => {
+  it("shows a visible Sign out on this device action with a warning and invokes the handler", async () => {
     const user = userEvent.setup();
     const handlers = makeHandlers();
     render(<SessionShell {...makeProps({ handlers })} />);
 
-    const leave = screen.getByRole("button", { name: "Leave session" });
-    expect(leave).toBeVisible();
-    await user.click(leave);
+    const signOut = screen.getByRole("button", {
+      name: "Sign out on this device",
+    });
+    expect(signOut).toBeVisible();
+    expect(signOut).toHaveAccessibleDescription(
+      "This device cannot get back into the session afterwards.",
+    );
+    await user.click(signOut);
     expect(handlers.leaveSession).toHaveBeenCalledTimes(1);
   });
 
