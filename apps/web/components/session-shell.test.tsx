@@ -1,0 +1,178 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import { makeClosure, makeProposal, stateFromSnapshot } from "@/test/helpers";
+
+import {
+  SessionShell,
+  type SessionActionHandlers,
+  type SessionShellProps,
+} from "./session-shell";
+
+function makeHandlers(): SessionActionHandlers {
+  return {
+    acceptProposal: vi.fn().mockResolvedValue(undefined),
+    declineProposal: vi.fn().mockResolvedValue(undefined),
+    setAutoAccept: vi.fn().mockResolvedValue(undefined),
+    createProposal: vi.fn().mockResolvedValue(undefined),
+  };
+}
+
+function makeProps(
+  overrides: Partial<SessionShellProps> = {},
+): SessionShellProps {
+  const snapshot = {
+    version: 3,
+    closures: [makeClosure({ id: "closure-1", label: "Bridge out" })],
+    pending_proposal: makeProposal({
+      id: "proposal-1",
+      note: "Take the ring road",
+      result: { ...makeProposal().result, distance_m: 432, duration_s: 52.1 },
+    }),
+    accepted_proposal: null,
+    settings: { auto_accept_host_proposals: false },
+  };
+  return {
+    sessionId: "session-1",
+    role: "guest",
+    state: stateFromSnapshot({ ...makeSnapshotDefaults(), ...snapshot }),
+    connection: "live",
+    connectionError: null,
+    handlers: makeHandlers(),
+    ...overrides,
+  };
+}
+
+function makeSnapshotDefaults() {
+  return {
+    type: "snapshot" as const,
+    session_id: "session-1",
+    status: "active",
+    version: 1,
+    host_id: "host-1",
+    guest_id: "guest-1",
+    closures: [],
+    pending_proposal: null,
+    accepted_proposal: null,
+    settings: { auto_accept_host_proposals: false },
+  };
+}
+
+describe("SessionShell guest decisions", () => {
+  it("lets the guest accept or decline the pending proposal", async () => {
+    const user = userEvent.setup();
+    const handlers = makeHandlers();
+    render(<SessionShell {...makeProps({ handlers })} />);
+
+    expect(screen.getByText("You are the guest")).toBeInTheDocument();
+    expect(screen.getByText(/Take the ring road/)).toBeInTheDocument();
+    expect(screen.getByText(/Estimate: 432 m/)).toBeInTheDocument();
+    expect(screen.getByText(/52 s/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Accept" }));
+    await waitFor(() => {
+      expect(handlers.acceptProposal).toHaveBeenCalledWith("proposal-1");
+    });
+
+    await user.click(screen.getByRole("button", { name: "Decline" }));
+    await waitFor(() => {
+      expect(handlers.declineProposal).toHaveBeenCalledWith("proposal-1");
+    });
+  });
+
+  it("keeps auto-accept off by default and warns when it is enabled", async () => {
+    const user = userEvent.setup();
+    const handlers = makeHandlers();
+    const { rerender } = render(
+      <SessionShell {...makeProps({ handlers })} />,
+    );
+
+    const checkbox = screen.getByRole("checkbox", {
+      name: /auto-accept new host proposals/i,
+    });
+    expect(checkbox).not.toBeChecked();
+    expect(screen.queryByText(/accepted automatically/i)).not.toBeInTheDocument();
+
+    await user.click(checkbox);
+    expect(handlers.setAutoAccept).toHaveBeenCalledWith(true);
+
+    rerender(
+      <SessionShell
+        {...makeProps({
+          handlers,
+          state: stateFromSnapshot({
+            ...makeSnapshotDefaults(),
+            settings: { auto_accept_host_proposals: true },
+          }),
+        })}
+      />,
+    );
+    expect(checkbox).toBeChecked();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /accepted automatically without you reviewing/i,
+    );
+  });
+
+  it("disables decisions and marks state stale when not live", () => {
+    const props = makeProps({
+      connection: "reconnecting",
+      connectionError: null,
+    });
+    const { rerender } = render(<SessionShell {...props} />);
+
+    expect(screen.getByRole("button", { name: "Accept" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
+    expect(screen.getByRole("checkbox")).toBeDisabled();
+    expect(screen.getByText(/This state is not live/i)).toBeInTheDocument();
+    expect(screen.getByText("Reconnecting")).toBeInTheDocument();
+
+    rerender(<SessionShell {...makeProps()} />);
+    expect(screen.getByRole("button", { name: "Accept" })).toBeEnabled();
+  });
+
+  it("shows a stale-state banner while resync is required", () => {
+    const liveProps = makeProps();
+    render(
+      <SessionShell
+        {...liveProps}
+        state={{ ...liveProps.state, resyncRequired: true }}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Accept" })).toBeDisabled();
+    expect(screen.getByText(/This state is not live/i)).toBeInTheDocument();
+  });
+
+  it("lets the host create a proposal and does not show guest controls", async () => {
+    const user = userEvent.setup();
+    const handlers = makeHandlers();
+    render(
+      <SessionShell
+        {...makeProps({
+          role: "host",
+          handlers,
+          state: stateFromSnapshot(makeSnapshotDefaults()),
+        })}
+      />,
+    );
+
+    expect(screen.getByText("You are the host")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Origin latitude"), "12.9");
+    await user.type(screen.getByLabelText("Origin longitude"), "77.59");
+    await user.type(screen.getByLabelText("Destination latitude"), "12.902");
+    await user.type(screen.getByLabelText("Destination longitude"), "77.592");
+    await user.type(screen.getByLabelText("Note (optional)"), "Ring road");
+    await user.click(screen.getByRole("button", { name: "Create proposal" }));
+
+    await waitFor(() => {
+      expect(handlers.createProposal).toHaveBeenCalledWith({
+        origin: { lat: 12.9, lon: 77.59 },
+        destination: { lat: 12.902, lon: 77.592 },
+        note: "Ring road",
+      });
+    });
+  });
+});
