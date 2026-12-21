@@ -227,12 +227,11 @@ The API image does not include a built `data/graph.npz`; non-test starts need
 `python -m scripts.build_graph` (optional `graph` extra and network, or saved
 `--extract` offline).
 
-### Phase 3b web foundation (preview only)
+### Phase 3b web foundation and Phase 3c host map
 
-- Pages `/`, `/host/new`, `/join/[token]`, and `/s/[id]` are a session-flow
-  preview: there is no interactive map, route editor, guest turn-by-turn
-  navigation, or geometry rendering. The host enters origin/destination
-  coordinates; distance/duration are server-computed estimates, not live
+- Pages `/`, `/host/new`, `/join/[token]`, and `/s/[id]` cover the session
+  flow. Phase 3c adds a host-only interactive map editor on `/s/[id]` (see
+  below). Distance/duration are server-computed estimates, not live
   traffic-aware navigation promises.
 - Anonymous auth tokens are held in memory with a `localStorage` reload/restart
   fallback capped at 24 hours from `auth_time` (ADR 0006). Same-origin XSS can
@@ -251,23 +250,87 @@ The API image does not include a built `data/graph.npz`; non-test starts need
   disconnects, marking state non-live while reconnecting.
 - CSP allows `'unsafe-inline'` for scripts/styles because Next.js hydration
   needs it; `'unsafe-eval'` is development-only. There is no nonce/strict CSP.
+  Phase 3c derives `img-src`/`connect-src` entries from the configured tile
+  origin (never a broad `https:`), rejects non-HTTPS tile templates in
+  production builds, and allows only same-origin workers (`worker-src 'self'`,
+  no `blob:` worker or `child-src`).
 - The join screen relies on `router.replace` to strip the invite token after
   joining and `Referrer-Policy: no-referrer` while the token is in the URL.
+  Other routes send `Referrer-Policy: strict-origin-when-cross-origin`, so
+  normal map pages provide an origin Referer to the tile host.
 - `NEXT_PUBLIC_API_URL` must be set at build time; there is no fallback URL.
+  `NEXT_PUBLIC_TILE_URL` is also required for production builds and must be an
+  `https://` template with `{z}/{x}/{y}`; `NEXT_PUBLIC_TILE_ATTRIBUTION` is
+  optional and defaults to `© OpenStreetMap contributors, ODbL`.
 - Local Playwright e2e is documented and not in CI. It was verified with
   Chromium installed locally, the Podman `waywise-pg` test database, the API
-  fixture graph, and a built web server. CI covers lint, typecheck, Vitest,
-  contracts drift, and build only.
+  fixture graph, and a built web server. Phase 3c e2e also starts a local
+  HTTPS blank-PNG stub tile server (`e2e/stub-tiles.mjs`, throwaway self-signed,
+  `ignoreHTTPSErrors` in test contexts only) and runs four tests (three
+  session-flow plus host-map flow). CI covers lint, typecheck, Vitest,
+  contracts drift, and build only; the CI web build passes a placeholder
+  `https://tiles.example.test/...` template and never fetches tiles.
 - The web Dockerfile builds the standalone server and copies `public` and
   `.next/static` into the runtime stage. Verified locally with Podman from the
   repo-root build context: the image built, and the running container served
   `/` (200), `/robots.txt` (200), and a hashed `/_next/static/...css` asset
   (200). `docker compose up` remains unverified because the Docker CLI is
-  absent.
+  absent. Phase 3c added required `NEXT_PUBLIC_TILE_URL` (and optional
+  `NEXT_PUBLIC_TILE_ATTRIBUTION`) build args to the Dockerfile/compose; the
+  local production build, `next start` headers, and standalone `server.js`
+  were verified, but the Docker image was not rebuilt for this change.
 - The session UI shows a declined proposal from a live `proposal.updated`
   event and preserves it across REST resync, but declined proposals are not
   included in WebSocket snapshots or `/proposals/current`, so the panel clears
   on a fresh reconnect snapshot.
+
+### Phase 3c host map editor (host-only)
+
+- The interactive map is **host-only**. Guests currently see text/list views
+  of closures and proposals and can accept/decline; there is no guest map,
+  route geometry display, or turn-by-turn navigation yet (later phases).
+- The map uses MapLibre GL JS (`6.23.0`, pinned) loaded dynamically in a
+  client-only wrapper and requires WebGL. When WebGL is unavailable MapLibre
+  reports an error; the keyboard-accessible "Enter coordinates" disclosure
+  still sets origin/destination/stops without clicking the map. Headless e2e
+  used Chromium ANGLE/SwiftShader software rendering.
+- Host map tiles are fetched at runtime as third-party raster tiles from the
+  configured `NEXT_PUBLIC_TILE_URL`. The tile provider can see client IP
+  address, viewport tile coordinates, and the page origin Referer. No offline
+  cache, tile prefetching, or proxy is implemented. `.env.example` points at
+  `tile.openstreetmap.org`, which is suitable only for light interactive use
+  under the OSM Tile Usage Policy; no bulk/offline use is permitted. Before a
+  public launch or meaningful traffic, self-host tiles or contract a provider
+  and rebuild with its URL/attribution (ADR 0007).
+- Map tools: origin/destination markers (draggable), up to
+  `limits.route_max_via_points` stops read from `GET /graph/info`, and road
+  blocking via `POST /sessions/{id}/snap`. Snap results closer than the UI's
+  60 m display threshold still show the highlighted server edge polyline;
+  farther snaps show a warning and require an explicit confirmation checkbox
+  before `POST /closures`. Closures are session-scoped and applied by the
+  server to future previews/proposals; there is no undo beyond Remove.
+- Route preview is a debounced (about 400 ms) `POST /sessions/{id}/route/preview`
+  with a latest-response/AbortController guard; geometry comes from decoded
+  server polyline6, and distance/duration are labelled estimates. Proposal
+  sends call `POST /sessions/{id}/proposals` with origin, destination, stops,
+  `use_closures: true`, and an optional note capped by the server-provided
+  `proposal_note_max_length` (default 280). The server recomputes the route;
+  the client never sends geometry, edge IDs, or status.
+- Map editor draft state (points, stops, note) is local component state and is
+  lost on reload; only closures and proposals are persisted on the server.
+  Expired/withdrawn/superseded proposals are cleared from pending state by
+  live realtime events, with a one-line outcome note in the pending area
+  (e.g. "The last pending proposal expired."). There is no proposal history
+  list, and a fresh reconnect snapshot clears the outcome note because
+  snapshots only carry pending and accepted proposals.
+- The active closure geometry and accepted proposal route use server-provided
+  polylines; accepted proposals render in a distinct style with a "Current
+  agreed route" legend. Pending proposals are drawn dashed. Map rendering is
+  not a safety guarantee of road accessibility or turn legality (see routing
+  limitations above).
+- Send/Block/Withdraw/Add closure controls are disabled while the realtime
+  connection is not live, with a visible reason; Send is also disabled and
+  explained when no guest has joined yet.
 
 ## Application / operations
 

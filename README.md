@@ -29,7 +29,7 @@ Product statement: **"Communicate the route, not directions."**
 
 ## Tech stack
 
-- Web: Next.js (current stable), React, TypeScript (strict), Tailwind CSS v4, Vitest, ESLint (flat config).
+- Web: Next.js (current stable), React, TypeScript (strict), Tailwind CSS v4, MapLibre GL JS (host map), Vitest, ESLint (flat config).
 - API: FastAPI, Pydantic v2, SQLAlchemy 2 (async) + Alembic, PostgreSQL, PyJWT (short-lived anonymous account JWTs), pytest, ruff, mypy.
 - Realtime: FastAPI WebSocket with versioned messages.
 - Legacy: React 19 + Vite 8 + Leaflet + Firebase (kept read-only in `legacy/vite-app`).
@@ -55,8 +55,14 @@ npm install
 npm run dev
 ```
 
-Web expects `NEXT_PUBLIC_API_URL` (see `apps/web/.env.example`); the WebSocket
-URL is derived from the same value.
+Web expects `NEXT_PUBLIC_API_URL` and a raster tile template
+`NEXT_PUBLIC_TILE_URL` with `{z}/{x}/{y}` placeholders (production builds
+require `https://`); the WebSocket URL is derived from `NEXT_PUBLIC_API_URL`.
+`NEXT_PUBLIC_TILE_ATTRIBUTION` defaults to `© OpenStreetMap contributors, ODbL`.
+The example tile host is suitable only for light interactive use; self-host or
+contract a tile provider before public launch (see
+`docs/adr/0007-map-library-and-tiles.md`). Copy `apps/web/.env.example` to
+`.env.local` for local development.
 
 ## Road graph build and benchmark
 
@@ -104,7 +110,9 @@ See `.env.example` (API) and `apps/web/.env.example`. Routing worker count uses
 `ROUTE_WORKERS` (default 2; `ROUTE_POOL_WORKERS` is accepted as a legacy
 alias), alongside `ROUTE_MAX_CONCURRENCY`, `ROUTE_DEADLINE_S`,
 `ROUTE_MAX_VIA_POINTS`, `ROUTE_MAX_BLOCKED_EDGES`, `ROUTE_EXECUTION`, and
-`GRAPH_PATH`.
+`GRAPH_PATH`. The web app reads `NEXT_PUBLIC_API_URL`,
+`NEXT_PUBLIC_TILE_URL` (required; `https://` in production), and optional
+`NEXT_PUBLIC_TILE_ATTRIBUTION` at build time.
 
 ## Running the tests
 
@@ -144,12 +152,15 @@ npm run test:e2e
 ```
 
 The Playwright config starts the API on `127.0.0.1:8000` with the fixture road
-graph and a reset `waywise_test` database, then builds/starts the web app on
-port 3000 with `NEXT_PUBLIC_API_URL=http://127.0.0.1:8000`. The test uses two
-browser contexts: the host creates a session and invite link, the guest opens
-the invite and joins (asserting the token is removed from the URL), the host
-creates a proposal, the guest sees it live without a refresh and accepts, and
-the host sees the accepted state live.
+graph and a reset `waywise_test` database, starts a local HTTPS stub tile
+server (blank PNG responses with a throwaway self-signed certificate; requires
+`openssl`, no real tile provider is contacted), and builds/starts the web app
+on port 3000 with `NEXT_PUBLIC_API_URL=http://127.0.0.1:8000` and the stub tile
+URL. The suite uses two browser contexts and covers three session flows plus
+the host map flow: the host sets origin/destination via coordinates or map,
+blocks a fixture road, sees the closure and detour preview, sends the proposal,
+the guest sees it live without refresh and accepts, and the host sees the
+accepted route.
 
 ## Original hackathon attribution
 

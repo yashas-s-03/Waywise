@@ -2,13 +2,13 @@
 
 ## Current phase
 
-Phase 3b (web foundation: typed API client, anonymous auth storage, public
-invite preview, session shell, realtime client, and security headers), its
-close-out fix-up, and the accepted identity-persistence fix (Option 1:
-`localStorage` fallback capped at 24 hours from `auth_time`, join idempotency,
-member redirect, landing return link, and shared-profile warnings) are
-complete and verified. No map, route editor, or guest turn-by-turn navigation
-has been started. Wait for explicit user confirmation before continuing.
+Phase 3c (host map editor: MapLibre raster map, host tools, closures,
+server-computed route preview, proposal send/withdraw, realtime handling, and
+security/CSP updates) is complete and verified on `feat/remote-route-control`
+(contract commits `076ffb9`, implementation commits `aa8dc84` and `66119e6`,
+plus this docs commit). There is no guest map, guest turn-by-turn navigation,
+or Phase 3d work yet. Wait for explicit user confirmation before starting
+Phase 3d or Phase 4.
 
 ## Completed phases
 
@@ -20,6 +20,7 @@ Phase 3a (remote route control backend) — complete and verified.
 Phase 3b (web foundation, preview only) — complete and verified.
 Phase 3b fix-up close-out (items 1–7) — complete and verified.
 Phase 3b identity persistence fix (ADR 0006 Option 1) — complete and verified.
+Phase 3c (host map editor and remote control UI) — complete and verified.
 
 ## Housekeeping (before Phase 2)
 
@@ -749,6 +750,186 @@ host-new-view}{,.test}.tsx`, `apps/web/app/page.tsx`,
 - `docker-compose.yml`, `README.md`, `LIMITATIONS.md`, `PROGRESS.md`
 - `docs/adr/0006-web-token-storage-and-security.md`, `.gitignore`
 
+## Phase 3c — Host map editor (complete)
+
+Scope completed: host map foundation (3c.1), host tools (3c.2), route
+preview/send and realtime proposal UI (3c.3), tests/mutation proofs/e2e
+(3c.4), docs and verification (3c.5). Backend contract changes A/B/C were
+already committed in `076ffb9` and re-verified here. No guest map,
+turn-by-turn navigation, or Phase 3d work was started.
+
+### 3c.1 Map foundation, CSP, and tile configuration
+
+- Added `maplibre-gl@6.23.0` (exact pin) and a thin client-only wrapper
+  `components/map/waywise-map.tsx`: dynamic import in a client component (no
+  SSR), raster source from the configured template, markers and line
+  source/layer updates, click/drag handlers, `ResizeObserver`, and full cleanup
+  (`map.remove()`, listeners disconnected, observer disconnected). `app/layout.tsx`
+  renders `NEXT_PUBLIC_TILE_ATTRIBUTION` (default
+  `© OpenStreetMap contributors, ODbL`) in the footer.
+- Tile template comes only from `NEXT_PUBLIC_TILE_URL`; validation requires
+  `{z}/{x}/{y}` and `https://` in production builds (loopback `http://` allowed
+  only in development). `.env.example` is the only application-source place
+  with a default OSM template. `.env.example`, `Dockerfile`, `docker-compose.yml`,
+  and `.github/workflows/ci.yml` (CI build passes a placeholder HTTPS template)
+  were updated for the required build-time env.
+- `next.config.mjs` derives CSP directly from the tile origin:
+  `img-src 'self' data: blob: <tileOrigin>`, `connect-src` with API/WS origin
+  plus `<tileOrigin>`, no broad `https:`, `worker-src 'self'` only (no
+  `blob:` worker and no `child-src` — MapLibre's production worker resolves to
+  a same-origin asset). `Referrer-Policy: no-referrer` is scoped to
+  `/join/*`; all other routes send `strict-origin-when-cross-origin`.
+  `lib/security-headers.test.ts` covers derivation, scoping, worker policy,
+  and production HTTP rejection.
+- Playwright config starts `e2e/stub-tiles.mjs`, a local HTTPS server with a
+  throwaway self-signed certificate (openssl) that returns a 1×1 blank PNG for
+  `/{z}/{x}/{y}.png`; it never proxies or contacts a real tile provider.
+  Test contexts use `ignoreHTTPSErrors: true` (also added to the existing
+  three session flow contexts).
+
+### 3c.2 Host map tools and closures
+
+- `lib/map/` pure modules (`tools`, `bbox`, `polyline6`, `geojson`, `snap`,
+  `preview`, `tile-config`) implement the editor reducer, server-limit stops
+  (`limits.route_max_via_points` from `GET /graph/info`), coordinate validation,
+  polyline6 decoding, GeoJSON route/closure features, bbox click/marker checks,
+  and the 60 m far-snap threshold.
+- `components/map/host-map-editor.tsx` wires the host workflow on `/s/[id]`
+  (legacy host coordinate form removed from `SessionShell`; guest role UI
+  unchanged):
+  - Toolbar buttons with `aria-pressed` for Set origin, Set destination, Add
+    stop, Block road; draggable markers; removable stops; max stops from the
+    server; "Clear map"; keyboard-accessible "Enter coordinates" disclosure
+    driving the same state; clicks/drags outside the graph bbox show a clear
+    message and send no request.
+  - Block road: click -> `POST /sessions/{id}/snap` (latest-request guard,
+    loading state) -> highlighted returned `edge_polyline` and snap distance.
+    Snaps farther than 60 m show the warning "this click was far from any road;
+    check the highlighted segment is the one you mean" and require explicit
+    confirmation; optional label and expiry (none / 30 min / 1 h / 2 h) before
+    `POST /closures`. No reverse edge ids are sent by the client.
+  - Active closures list with Remove buttons, red closure line geometry from
+    `closure.edge_polylines`, realtime closure validation (`edge_polylines`
+    must be a string array) and live closure create/remove updates.
+
+### 3c.3 Route preview, sending, and realtime proposals
+
+- Route preview runs when origin and destination exist: ~400 ms debounce ->
+  `POST /sessions/{id}/route/preview` with origin, destination, via points,
+  `use_closures: true`; `LatestRequestGate` plus `AbortController` ensures only
+  the latest response wins, with loading state and typed error mapping
+  (`no_route`, `off_road`, `outside_bbox`, `route_timeout`, `unknown_edge`,
+  `invalid_coordinate`, closure/validation errors) to clear messages. Preview
+  geometry is decoded from server polyline6 and drawn; distance/duration are
+  labelled "Estimate".
+- "Send to guest" (and compatibility "Create proposal" button) posts origin,
+  destination, via points, `use_closures: true`, optional note to
+  `POST /sessions/{id}/proposals`; the server recomputes the route. Note has a
+  server-provided `proposal_note_max_length` (280) counter. Pending proposal
+  panel has a Withdraw button; Send/Block/Add closure/Remove/Withdraw are
+  disabled while reconnecting/not live with a visible reason; Send is also
+  disabled with an explanation when no guest has joined.
+- Realtime updates: accepted proposal renders a distinct green route with a
+  "Current agreed route" legend and `data-accepted-edge-ids`; pending route
+  renders dashed violet; declined proposal stays visible in the existing
+  declined panel; expired/withdrawn/superseded `proposal.updated` events clear
+  pending state and surface an outcome line in the pending area ("The last
+  pending proposal expired.", "... was withdrawn.", "The previous pending
+  proposal was superseded by a newer proposal."). The reducer tracks
+  `endedProposal` for these terminal outcomes, clears it on accepted/declined,
+  and fresh snapshots/resync handle it as documented; reducer/shell tests
+  cover expired/withdrawn/superseded and snapshots carry closure geometry.
+
+### 3c.4 Tests and mutation proofs
+
+- Web unit tests: **22 files / 172 tests passed** (`npm run test`,
+  2026-12-21). New pure tests cover polyline6 decoding, GeoJSON route/closure
+  conversion, tool state/limits, 60 m snap threshold/warning, bbox checks,
+  typed preview errors, stale-response gate, tile URL validation, and security
+  headers. Component tests mock the thin `WaywiseMap` wrapper and cover
+  aria-pressed tools, stop limit, marker drag/bbox, snap/closures/far-snap
+  confirmation, debounced preview/loading/AbortController/stale response,
+  typed errors, no-guest explanation, reconnect reasons, note limit, pending
+  withdraw, accepted route/legend, and live expired/withdrawn/superseded
+  outcome text. Realtime tests cover closure geometry validation, pending
+  clearing, and `endedProposal` tracking/reset on expired/withdrawn/superseded/
+  declined/accepted.
+- New local-only Playwright e2e `e2e/host-map-flow.spec.ts` plus the existing
+  three session-flow tests: **4 passed (15.3 s)**. Flow verifies real Chromium
+  MapLibre canvas and stub tile fetches (all HTTP 200, only local origins, no
+  `openstreetmap` request), keyboard coordinate entry, preview estimate,
+  blocking the fixture centre edge with `pending-closure` and `Add closure`,
+  detour preview recompute with a longer distance/new edges, guest live
+  proposal receipt and acceptance, host "Current agreed route" legend/accepted
+  edges, and no CSP/page errors. Headless Chromium rendered via WebGL 1.0
+  ANGLE/SwiftShader software renderer (`SwiftShader Device (Subzero)`); no
+  fallback workaround was needed.
+- Mutation proofs (applied temporarily, targeted test run, restored
+  byte-identical with `cmp`, targeted tests green again):
+  - Remove `gate.isLatest(token)` from the preview `.then`: `1 failed | 7 passed`
+    in `components/map/host-map-editor.test.tsx`; failing test
+    `HostMapEditor route preview and sending > debounces preview, shows loading, ignores stale responses, and shows a fresh estimate`.
+  - Remove far-snap warning/confirmation gating: `1 failed | 7 passed` in
+    `components/map/host-map-editor.test.tsx`; failing test
+    `HostMapEditor closures > warns and requires explicit confirmation for far snaps, and rejects out-of-bbox clicks`.
+
+### 3c.5 Docs and final verification (2026-12-21)
+
+- ADR `docs/adr/0007-map-library-and-tiles.md` records MapLibre, raster tile
+  configuration, OSM tile light-use policy (no bulk/offline, Referer required,
+  self-host/contract before public launch), CSP worker decision, and
+  consequences. `LIMITATIONS.md` updated for host-only map, estimates,
+  third-party runtime tiles, WebGL, no guest map yet, and draft persistence.
+  `README.md` updated for tile env vars, ADR 0007, and the tile-stub e2e.
+- Contracts drift: `npm run contracts` regenerated all four files; no diff.
+- Web: `npm run lint` clean; `npm run typecheck` clean; `npm run test` **22
+  passed / 172 passed**; production build (`NEXT_PUBLIC_API_URL=http://127.0.0.1:8000`,
+  `NEXT_PUBLIC_TILE_URL=https://127.0.0.1:3443/{z}/{x}/{y}.png`) succeeded.
+  First Load JS (uncompressed, `.next/diagnostics/route-bundle-stats.json`):
+  - `/`: 477,803 -> **477,901 bytes** (+98)
+  - `/s/[id]`: 503,825 -> **531,364 bytes** (+27,539)
+  - MapLibre is in a dynamic client chunk (1,028,205 bytes observed) and worker
+    asset (506,608 bytes), not in any first-load chunk path.
+- Bundle key scan: no tile host or secret/API key in app source or built
+  static output; `tile.openstreetmap.org` appears only in `apps/web/.env.example`
+  (plus test/stub references). Built MapLibre internals contain `mapbox`
+  (DEM encoding enum/value) and `openstreetmap.org` (MapLibre WebGL error help
+  link), not the configured tile host or any key. Built app uses the configured
+  stub origin; no secret env names in bundle.
+- Production headers via `npx next start -p 3100` + curl:
+  `/` and `/join/abc` returned 200 with CSP
+  `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://127.0.0.1:3443; font-src 'self' data:; connect-src 'self' http://127.0.0.1:8000 ws://127.0.0.1:8000 https://127.0.0.1:3443; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`
+  (`worker-src 'self'` only, no `child-src`, no broad `https:`); `Referrer-Policy`
+  was `strict-origin-when-cross-origin` on `/` and `no-referrer` on
+  `/join/abc`; `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Permissions-Policy: camera=(), microphone=(), geolocation=(self)` on both.
+  Standalone `node server.js` also served `/` with the baked CSP/header values.
+- API: `pytest -q --timeout=30` **189 passed, 1 warning in 42.51s** (Starlette
+  TestClient httpx deprecation warning); `ruff check .` **All checks passed!**;
+  `mypy app` **Success: no issues found in 33 source files**.
+- E2E: `npm run test:e2e` **4 passed (15.3s)** — host map flow 3.9s, accept
+  flow 1.4s, decline flow 1.3s, new-tab/invite reopen flow 1.3s.
+- Commits: backend contract changes `076ffb9`; Phase 3c implementation
+  `aa8dc84` and realtime outcome note `66119e6`; docs/ADR/records in the
+  following docs commit.
+
+### Files changed in Phase 3c (implementation commits `aa8dc84`, `66119e6`)
+
+- New: `apps/web/components/map/{waywise-map.tsx,host-map-editor.tsx,host-map-editor.test.tsx}`,
+  `apps/web/lib/map/{bbox,geojson,polyline6,preview,snap,tile-config,tools}.ts`
+  and their `*.test.ts`, `apps/web/lib/security-headers.test.ts`,
+  `apps/web/e2e/{stub-tiles.mjs,host-map-flow.spec.ts}`.
+- Modified: `apps/web/{next.config.mjs,package.json,package-lock.json,
+  playwright.config.ts,.env.example,Dockerfile}`,
+  `apps/web/app/layout.tsx`, `apps/web/components/{session-shell.tsx,
+  session-shell.test.tsx,session-view.tsx}`,
+  `apps/web/lib/api/{client.ts,types.ts}`,
+  `apps/web/lib/realtime/{messages.ts,messages.test.ts,reducer.test.ts}`,
+  `apps/web/e2e/session-flow.spec.ts`, `apps/web/test/helpers.ts`,
+  `.github/workflows/ci.yml`, `docker-compose.yml`.
+- Docs: `docs/adr/0007-map-library-and-tiles.md`, `LIMITATIONS.md`,
+  `README.md`, `PROGRESS.md`.
+
 ## Files changed in Phase 3a
 
 - `apps/api/app/routing/metadata.py` (`load_graph_sha`), `app/main.py` (startup
@@ -821,19 +1002,37 @@ host-new-view}{,.test}.tsx`, `apps/web/app/page.tsx`,
   time-dependent speeds/access, ferries, and non-drivable modes are not
   modelled (documented in ADR 0005 / LIMITATIONS.md).
 - Local-only Playwright e2e requires the Podman `waywise-pg` test database,
-  the API venv, and an installed Chromium (`npx playwright install chromium`);
-  it is documented in `README.md` and not run in CI.
-- `apps/web` is a preview foundation only: no map, route editor, or guest
-  turn-by-turn navigation yet (Phase 3c/3d and later), and distance/duration
-  are server estimates as documented in `LIMITATIONS.md`.
+  the API venv, an installed Chromium (`npx playwright install chromium`), and
+  `openssl` (the stub tile server generates a throwaway self-signed cert); it
+  is documented in `README.md` and not run in CI. There are 4 e2e tests
+  (3 session-flow + host-map flow); tile requests go only to the local blank
+  PNG HTTPS stub. Headless Chromium in this environment renders WebGL via
+  ANGLE/SwiftShader software rendering (SwiftShader Device (Subzero)).
+- `apps/web` now has a **host-only** map editor (Phase 3c): origin/destination/
+  stops, closures, server-computed route preview, proposal send/withdraw, and
+  realtime pending/accepted updates. Distance/duration are server estimates;
+  there is no guest map, guest turn-by-turn navigation, or Phase 3d work yet
+  (documented in `LIMITATIONS.md`). The map requires WebGL; the coordinate
+  disclosure remains available without map clicks.
+- Host map tiles are configured at build time via `NEXT_PUBLIC_TILE_URL`
+  (`https://` required in production; `.env.example` has the light-use-only
+  OSM default) and fetch third-party raster tiles at runtime. No offline
+  cache/bulk use; per ADR 0007 self-host or contract a provider before public
+  launch. The map container and footer always show
+  `NEXT_PUBLIC_TILE_ATTRIBUTION` / `© OpenStreetMap contributors, ODbL`.
 - Browser auth tokens are kept in memory with a `localStorage` fallback capped
   at 24 hours from `auth_time` (ADR 0006); same-origin XSS can still read them.
   Two tabs/windows in one browser profile share one identity, so use separate
   profiles or a private window for host/guest demos and manual tests. CSP still
-  allows `'unsafe-inline'` for Next hydration.
-- Web Docker standalone image verified locally with Podman: the image builds
-  and serves `/`, `public/robots.txt`, and `.next/static` assets; `docker
-  compose up` remains unverified (no Docker CLI).
+  allows `'unsafe-inline'` for Next hydration (plus tile origin in `img-src`/
+  `connect-src` and `worker-src 'self'` only).
+- Web Docker standalone image was verified locally with Podman in Phase 3b:
+  the image built and served `/`, `public/robots.txt`, and `.next/static`
+  assets; `docker compose up` remains unverified (no Docker CLI). Phase 3c
+  added required `NEXT_PUBLIC_TILE_URL` (and optional
+  `NEXT_PUBLIC_TILE_ATTRIBUTION`) build args to the Dockerfile/compose; the
+  local production build, `next start` headers, and standalone `server.js`
+  were verified, but the Docker image was not rebuilt for this change.
 - The "Declined proposal" panel is driven by live `proposal.updated` events
   and preserved across REST resync, but declined proposals are not included in
   WebSocket snapshots, so a fresh reconnect snapshot clears the panel.
@@ -843,6 +1042,7 @@ host-new-view}{,.test}.tsx`, `apps/web/app/page.tsx`,
 
 ## Next actions
 
-Phase 3b (including the identity-persistence fix) is complete and verified
-(web foundation only; no map, route editor, or guest navigation). Wait for
-explicit user confirmation before starting Phase 3c/3d or Phase 4.
+Phase 3c (host map editor and remote route control UI) is complete and
+verified; no guest map, turn-by-turn navigation, or Phase 3d work has been
+started. Wait for explicit user confirmation before starting Phase 3d or
+Phase 4.
